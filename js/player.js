@@ -33,7 +33,9 @@ class Player {
         this.trainsRemaining = startingTrains();
 
         // Stations (Europe rule): built during play on a city.
-        // Each is { city: name, cost: n, used: false }; a station completes at most one ticket.
+        // Each is { city: name, cost: n, used: false }; a station may complete
+        // several tickets, but only when they all borrow the same opponent
+        // route out of its city.
         this.stations = [];
 
         // Claimed routes
@@ -179,16 +181,17 @@ class Player {
         return this.stations[this.stations.length - 1];
     }
 
-    // A station at city C lets the owner treat one opponent route that touches C
-    // as their own for one ticket: their own connection reaches C, and the other
-    // end of an opponent route out of C reaches the other ticket city.
-    stationBridgesTicket(ticket, station, opponentRoutes) {
+    // The opponent route a station at city C borrows to complete a ticket:
+    // the owner's connection reaches C, and an opponent route out of C runs to
+    // the other ticket city (or to a city connected to it). Returns that route,
+    // or null when no opponent route bridges the ticket.
+    stationBridgeRoute(ticket, station, opponentRoutes) {
         const a = ticket.city1;
         const b = ticket.city2;
         const c = station.city;
 
         const bridgeFrom = (side, other) => {
-            if (!this.hasConnectedCities(side, c)) return false;
+            if (!this.hasConnectedCities(side, c)) return null;
             for (const route of opponentRoutes) {
                 let next = null;
                 if (route.cities[0] === c) next = route.cities[1];
@@ -197,32 +200,46 @@ class Player {
                 // An opponent route that runs straight from the station city to
                 // the other ticket city completes the ticket (hasConnectedCities
                 // is true for a city against itself).
-                if (next !== side && this.hasConnectedCities(next, other)) return true;
+                if (next !== side && this.hasConnectedCities(next, other)) return route;
             }
-            return false;
+            return null;
         };
 
         return bridgeFrom(a, b) || bridgeFrom(b, a);
     }
 
-    // Which ticket each station completes (at most one ticket per station).
-    // Pure: it does not mark stations used; the endgame does, once.
+    // Whether a station at city C lets the owner use one opponent route out of
+    // C to complete a ticket.
+    stationBridgesTicket(ticket, station, opponentRoutes) {
+        return this.stationBridgeRoute(ticket, station, opponentRoutes) !== null;
+    }
+
+    // Which ticket each station completes. A single station may complete
+    // several tickets, but only when they all borrow the same opponent route
+    // out of its city (the Europe rule). Pure: it does not mark stations used;
+    // the endgame does, once.
     planTicketStations(opponentRoutes) {
         const plan = [];
-        const taken = new Set();
+        // The opponent route each station borrows, shared by every ticket that
+        // station completes.
+        const stationRoute = new Map();
         for (const ticket of this.destinationTickets) {
             const direct = this.hasConnectedCities(ticket.city1, ticket.city2);
             let station = null;
             if (!direct) {
                 for (const candidate of this.stations) {
-                    if (candidate.used || taken.has(candidate)) continue;
-                    if (this.stationBridgesTicket(ticket, candidate, opponentRoutes)) {
-                        station = candidate;
-                        break;
-                    }
+                    if (candidate.used) continue;
+                    const bridge = this.stationBridgeRoute(ticket, candidate, opponentRoutes);
+                    if (!bridge) continue;
+                    const shared = stationRoute.get(candidate);
+                    // A station already borrowed for a different route cannot
+                    // complete both tickets.
+                    if (shared !== undefined && shared !== bridge) continue;
+                    stationRoute.set(candidate, bridge);
+                    station = candidate;
+                    break;
                 }
             }
-            if (station) taken.add(station);
             plan.push({ ticket: ticket, completed: direct || station !== null, station: station });
         }
         return plan;

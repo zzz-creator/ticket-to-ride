@@ -272,17 +272,22 @@ class Game {
         this.endTurn();
     }
 
-    // AI claims a tunnel: the pre-check guarantees the hand covers three drawn
-    // cards of the route's color, so the AI pays the worst case and claims.
+    // AI claims a tunnel: the pre-check guarantees the hand covers the worst
+    // case of three drawn cards that match the claim, so the AI pays the
+    // extras and claims. A Locomotive-only claim is padded with Locomotives
+    // only, as the rule requires.
     async aiClaimTunnel(player, route, cards) {
         const removed = [];
         removed.push(...player.removeTrainCards(cards.color, cards.colorCount));
         removed.push(...player.removeTrainCards(LOCOMOTIVE, cards.locomotiveCount));
 
         const drawn = this.cardDeck.drawTrainCards(3);
-        const required = drawn.filter(c => c === route.color).length;
+        const allLoco = cards.colorCount === 0;
+        const required = allLoco
+            ? drawn.filter(c => c === LOCOMOTIVE).length
+            : drawn.filter(c => c === LOCOMOTIVE || c === route.color).length;
         const counts = player.getCardCounts();
-        const colorUsed = Math.min(counts[route.color] || 0, required);
+        const colorUsed = allLoco ? 0 : Math.min(counts[route.color] || 0, required);
         const locoUsed = required - colorUsed;
 
         const extra = [];
@@ -499,6 +504,14 @@ class Game {
             return;
         }
 
+        // Check the per-player rule: one player cannot claim both routes to
+        // the same cities.
+        if (this.playerClaimedPair(player.id, route)) {
+            ui.setActionMessage('You already have a route between those two cities!');
+            ui.clearRouteSelection();
+            return;
+        }
+
         // Check if player has enough trains
         if (player.trainsRemaining < route.length) {
             ui.setActionMessage('Not enough trains!');
@@ -570,10 +583,21 @@ class Game {
         return { lanes: lanes.length, allowed: allowed, claimed: claimed };
     }
 
-    // A route is claimable while its pair still has an open lane.
+    // True if this player has already claimed any lane of the pair (the rule:
+    // one player cannot claim both routes to the same cities).
+    playerClaimedPair(playerId, route) {
+        const laneIds = new Set(this.lanesOfPair(route).map(r => r.id));
+        return this.claimedRoutes.some(cr => cr.playerId === playerId && laneIds.has(cr.routeId));
+    }
+
+    // A route is claimable while its pair still has an open lane, and the
+    // current player does not already hold one of the pair's lanes.
     isRouteClaimable(route) {
         const info = this.laneInfo(route);
-        return info.claimed < info.allowed;
+        if (info.claimed >= info.allowed) return false;
+        const player = this.playerManager.getCurrentPlayer();
+        if (player && this.playerClaimedPair(player.id, route)) return false;
+        return true;
     }
 
     // --- Tunnels (Europe rule) ---
@@ -588,8 +612,11 @@ class Game {
     }
 
     // The human's tunnel flow: the route's cards are paid, three cards are
-    // drawn, and each drawn card of the route's color demands one more card of
-    // that color or a locomotive. Abandoning returns the route's cards to the
+    // drawn, and each revealed card that matches the claim demands one more
+    // card from the hand. A Locomotive drawn always matches; a drawn card of
+    // the route's color matches itself. A claim made with Locomotives
+    // exclusively risks only the drawn Locomotives, and then the extra cards
+    // must be Locomotives too. Abandoning returns the route's cards to the
     // hand and discards the drawn cards.
     beginTunnelCheck(route, combo) {
         const player = this.playerManager.getCurrentPlayer();
@@ -600,14 +627,23 @@ class Game {
         removed.push(...player.removeTrainCards(LOCOMOTIVE, combo.locomotiveCount));
 
         const drawn = this.cardDeck.drawTrainCards(3);
-        const required = drawn.filter(c => c === route.color).length;
+        // A Locomotive-only claim (no route-color card played) risks only the
+        // drawn Locomotives; otherwise every drawn Locomotive or matching card
+        // forces one extra.
+        const allLoco = combo.colorCount === 0;
+        const required = allLoco
+            ? drawn.filter(c => c === LOCOMOTIVE).length
+            : drawn.filter(c => c === LOCOMOTIVE || c === route.color).length;
         const counts = player.getCardCounts();
 
         return new Promise(resolve => {
-            ui.showTunnelModal(route, drawn, required, counts,
+            ui.showTunnelModal(route, drawn, required, allLoco, counts,
                 (colorUsed, locoUsed) => {
+                    // A Locomotive-only claim may not be padded with the
+                    // route's color: the extra must be a Locomotive.
+                    const safeColor = allLoco ? 0 : colorUsed;
                     const extra = [];
-                    extra.push(...player.removeTrainCards(route.color, colorUsed));
+                    extra.push(...player.removeTrainCards(route.color, safeColor));
                     extra.push(...player.removeTrainCards(LOCOMOTIVE, locoUsed));
                     this.finishClaim(route, removed.concat(extra), drawn);
                     resolve();
@@ -693,7 +729,13 @@ class Game {
 
         const cost = player.nextStationCost();
         const counts = player.getCardCounts();
-        const payables = CARD_COLORS.filter(c => (counts[c] || 0) >= cost);
+        const loco = counts[LOCOMOTIVE] || 0;
+        // A station costs cost cards of one color; Locomotives may replace any
+        // number of them. A base color is payable if we hold some of it and it
+        // plus our Locomotives reaches the cost; all-Locomotive when we hold
+        // enough Locomotives.
+        const payables = CARD_COLORS.filter(c => (counts[c] || 0) >= 1 && (counts[c] + loco) >= cost);
+        if (loco >= cost) payables.push(LOCOMOTIVE);
         if (payables.length === 0) {
             ui.setActionMessage(`You need ${cost} cards of one color to build a station!`);
             return;
@@ -705,9 +747,14 @@ class Game {
     }
 
     // Build a station: pay the cost (the cards are discarded) and place it.
+    // Locomotives may replace any number of the cost cards: use as many of
+    // the chosen color as the hand holds, and fill the rest with Locomotives.
     buildStation(player, city, color) {
         const cost = player.nextStationCost();
-        const removed = player.removeTrainCards(color, cost);
+        const removed = [];
+        const colorUsed = color === LOCOMOTIVE ? 0 : Math.min(player.getCardCounts()[color] || 0, cost);
+        if (colorUsed > 0) removed.push(...player.removeTrainCards(color, colorUsed));
+        removed.push(...player.removeTrainCards(LOCOMOTIVE, cost - colorUsed));
         this.cardDeck.discardCards(removed);
         player.buildStationInCity(city);
 
@@ -716,10 +763,14 @@ class Game {
         this.endTurn();
     }
 
-    // The AI builds a station: it pays the cost and places it.
+    // The AI builds a station: it pays the cost (base color first, the rest in
+    // Locomotives) and places it.
     async aiBuildStation(player, city, color) {
         const cost = player.nextStationCost();
-        const removed = player.removeTrainCards(color, cost);
+        const removed = [];
+        const colorUsed = color === LOCOMOTIVE ? 0 : Math.min(player.getCardCounts()[color] || 0, cost);
+        if (colorUsed > 0) removed.push(...player.removeTrainCards(color, colorUsed));
+        removed.push(...player.removeTrainCards(LOCOMOTIVE, cost - colorUsed));
         this.cardDeck.discardCards(removed);
         player.buildStationInCity(city);
 

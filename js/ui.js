@@ -737,7 +737,7 @@ class GameUI {
             <div class="route-info-line"><strong>Length:</strong> ${route.length} trains</div>
             <div class="route-info-line"><strong>Color:</strong> ${route.color}</div>
             <div class="route-info-line"><strong>Points:</strong> ${route.points !== undefined ? route.points : activeMap().routeScoring[route.length]}</div>
-            ${route.tunnel && route.color !== 'gray' ? '<div class="route-info-line"><strong>Tunnel:</strong> you draw three extra cards; each drawn card of this color costs one more card of that color or a locomotive</div>' : ''}
+            ${route.tunnel && route.color !== 'gray' ? '<div class="route-info-line"><strong>Tunnel:</strong> after you lay your cards, three are drawn face-up; each drawn Locomotive or card of this color forces one extra card of this color or a Locomotive. Claim with Locomotives only and only drawn Locomotives force extras — and those must be Locomotives</div>' : ''}
             ${route.ferry ? '<div class="route-info-line"><strong>Ferry:</strong> at least one locomotive card is required</div>' : ''}
         `;
 
@@ -811,57 +811,71 @@ class GameUI {
         if (game) game.updatePlayerConfig();
     }
 
-    // Show the tunnel modal: three cards have been drawn, and each drawn card
-    // of the route's color costs one more card of that color or a locomotive.
-    showTunnelModal(route, drawn, required, counts, onConfirm, onAbandon) {
+    // Show the tunnel modal: three cards have been drawn, and each revealed
+    // card that matches the claim costs one more card from the hand. A
+    // Locomotive drawn always matches. A claim made with Locomotives only
+    // risks only the drawn Locomotives, and then the extra cards must be
+    // Locomotives.
+    showTunnelModal(route, drawn, required, allLoco, counts, onConfirm, onAbandon) {
         const modal = document.getElementById('tunnel-modal');
         const details = document.getElementById('tunnel-details');
+        const confirmBtn = document.getElementById('confirm-tunnel');
+        const abandonBtn = document.getElementById('abandon-tunnel');
 
         const color = route.color;
         const colorHave = counts[color] || 0;
         const locoHave = counts[LOCOMOTIVE] || 0;
-        const colorMax = Math.min(required, colorHave);
-        const locoMax = Math.min(required, locoHave);
-
         const chips = drawn.map(c =>
             `<span class="tunnel-chip card-${c}">${c === LOCOMOTIVE ? 'WILD' : c.charAt(0).toUpperCase()}</span>`
         ).join(' ');
-
-        details.innerHTML = `
+        const head = `
             <div class="route-info-line"><strong>Route:</strong> ${route.cities[0]} → ${route.cities[1]}</div>
-            <div class="route-info-line"><strong>You drew:</strong> ${chips}</div>
-            <div class="route-info-line">Each drawn card of <strong>${color}</strong> costs one more ${color} card or a locomotive</div>
-            <div class="route-info-line"><strong>In your hand:</strong> ${colorHave} ${color}, ${locoHave} locomotive${locoHave === 1 ? '' : 's'}</div>
-            <div class="tunnel-pay-row">
-                <label for="tunnel-color-count">${color} cards:
-                    <input id="tunnel-color-count" type="number" min="0" max="${colorMax}" value="0"></label>
-                <label for="tunnel-loco-count">Locomotives:
-                    <input id="tunnel-loco-count" type="number" min="0" max="${locoMax}" value="0"></label>
-            </div>
-        `;
+            <div class="route-info-line"><strong>You drew:</strong> ${chips}</div>`;
 
-        const colorInput = details.querySelector('#tunnel-color-count');
-        const locoInput = details.querySelector('#tunnel-loco-count');
-        const confirmBtn = document.getElementById('confirm-tunnel');
-        const abandonBtn = document.getElementById('abandon-tunnel');
-
-        const read = () => [
-            Math.max(0, Math.min(parseInt(colorInput.value, 10) || 0, colorMax)),
-            Math.max(0, Math.min(parseInt(locoInput.value, 10) || 0, locoMax))
-        ];
-        const update = () => {
-            const [cv, lv] = read();
-            confirmBtn.disabled = (cv + lv) < required;
-        };
-        colorInput.addEventListener('input', update);
-        locoInput.addEventListener('input', update);
-        update();
-
-        confirmBtn.onclick = () => {
-            const [cv, lv] = read();
-            modal.classList.add('hidden');
-            onConfirm(cv, lv);
-        };
+        if (allLoco) {
+            // The extra cards are fixed: one Locomotive per Locomotive drawn.
+            details.innerHTML = head + `
+                <div class="route-info-line">You claimed with Locomotives only, so only drawn Locomotives cost extra — and the extra must be a Locomotive</div>
+                <div class="route-info-line"><strong>${required} more Locomotive${required === 1 ? '' : 's'} needed</strong> (you have ${locoHave})</div>
+            `;
+            confirmBtn.disabled = locoHave < required;
+            confirmBtn.onclick = () => {
+                if (locoHave < required) return;
+                modal.classList.add('hidden');
+                onConfirm(0, required);
+            };
+        } else {
+            const colorMax = Math.min(required, colorHave);
+            const locoMax = Math.min(required, locoHave);
+            details.innerHTML = head + `
+                <div class="route-info-line">Each drawn Locomotive or ${color} card costs one more ${color} card or a Locomotive</div>
+                <div class="route-info-line"><strong>${required} more card${required === 1 ? '' : 's'} needed</strong> (you have ${colorHave} ${color}, ${locoHave} Locomotive${locoHave === 1 ? '' : 's'})</div>
+                <div class="tunnel-pay-row">
+                    <label for="tunnel-color-count">${color} cards:
+                        <input id="tunnel-color-count" type="number" min="0" max="${colorMax}" value="0"></label>
+                    <label for="tunnel-loco-count">Locomotives:
+                        <input id="tunnel-loco-count" type="number" min="0" max="${locoMax}" value="0"></label>
+                </div>
+            `;
+            const colorInput = details.querySelector('#tunnel-color-count');
+            const locoInput = details.querySelector('#tunnel-loco-count');
+            const read = () => [
+                Math.max(0, Math.min(parseInt(colorInput.value, 10) || 0, colorMax)),
+                Math.max(0, Math.min(parseInt(locoInput.value, 10) || 0, locoMax))
+            ];
+            const update = () => {
+                const [cv, lv] = read();
+                confirmBtn.disabled = (cv + lv) < required;
+            };
+            colorInput.addEventListener('input', update);
+            locoInput.addEventListener('input', update);
+            update();
+            confirmBtn.onclick = () => {
+                const [cv, lv] = read();
+                modal.classList.add('hidden');
+                onConfirm(cv, lv);
+            };
+        }
 
         abandonBtn.onclick = () => {
             modal.classList.add('hidden');
@@ -871,7 +885,8 @@ class GameUI {
         modal.classList.remove('hidden');
     }
 
-    // Show the station modal: pay the cost in cards of one color (discarded).
+    // Show the station modal: pay the cost in cards of one color, Locomotives
+    // may replace any of them (all discarded).
     showStationModal(city, cost, payables, onConfirm) {
         const modal = document.getElementById('station-modal');
         const details = document.getElementById('station-details');
@@ -881,8 +896,8 @@ class GameUI {
 
         details.innerHTML = `
             <div class="route-info-line"><strong>City:</strong> ${city}</div>
-            <div class="route-info-line"><strong>Cost:</strong> ${cost} card${cost === 1 ? '' : 's'} of one color, discarded</div>
-            <div class="route-info-line">Pick a color to pay with:</div>
+            <div class="route-info-line"><strong>Cost:</strong> ${cost} card${cost === 1 ? '' : 's'} of one color (Locomotives may replace any of them), discarded</div>
+            <div class="route-info-line">Pick a color to pay with (or all Locomotives):</div>
         `;
 
         choices.innerHTML = '';

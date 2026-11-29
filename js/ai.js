@@ -272,8 +272,14 @@ class AIPlayer {
 
         const cost = this.player.nextStationCost();
         const counts = this.player.getCardCounts();
-        const payable = CARD_COLORS.filter(c => (counts[c] || 0) >= cost);
-        if (payable.length === 0) return null;
+        const loco = counts[LOCOMOTIVE] || 0;
+        const base = CARD_COLORS.filter(c => (counts[c] || 0) >= 1 && (counts[c] + loco) >= cost);
+        if (base.length === 0 && loco < cost) return null;
+        // Prefer the base color we hold most of (it spends the fewest
+        // Locomotives); fall back to an all-Locomotive payment.
+        const color = base.length > 0
+            ? base.slice().sort((a, b) => (counts[b] || 0) - (counts[a] || 0))[0]
+            : LOCOMOTIVE;
 
         // A station only helps a ticket we do not reach directly
         const openTickets = this.player.destinationTickets.filter(t =>
@@ -301,7 +307,7 @@ class AIPlayer {
             candidate.city = cityName;
             for (const ticket of openTickets) {
                 if (this.player.stationBridgesTicket(ticket, candidate, opponentRoutes)) {
-                    return { city: cityName, color: payable[0] };
+                    return { city: cityName, color: color };
                 }
             }
         }

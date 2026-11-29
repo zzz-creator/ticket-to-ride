@@ -57,7 +57,7 @@ On your turn, choose ONE action:
 | **Draw Train Cards** | Take 2 cards from face-up cards or deck. Taking a locomotive (wild) from face-up counts as both draws. |
 | **Claim Route** | Play matching colored cards to claim a route between two cities. Gray routes accept any single color. |
 | **Draw Destinations** | Draw 3 destination tickets and keep at least 1. |
-| **Build Station** | *(Map-dependent — off on the USA map.)* Build a station on a city with 1, then 2, then 3 cards of one color (locomotives don't count). A station lets one of your tickets use a route touching that city as if it were yours. |
+| **Build Station** | *(Map-dependent — off on the USA map.)* Build a station on a city with 1, then 2, then 3 cards of one color; any of them may be locomotives (wilds). A station lets one of your tickets use a route touching that city as if it were yours. |
 
 ### Scoring
 
@@ -94,9 +94,9 @@ A loaded map brings its cities, routes (length, color, per-route points), ticket
 These mechanics are driven by the map, so they are off on the default USA map and active on any map that uses them:
 
 - **Ferries and locomotive slots** — routes that need them require a locomotive (wild) card in addition to the route's color cards.
-- **Tunnels** — claiming a colored tunnel means paying the route's cards, drawing three cards, and covering each drawn card of the route's color with one more card of that color or a locomotive. If you cannot, you abandon the claim: the route's cards come back to your hand and the drawn cards are discarded. A gray tunnel is an ordinary route.
-- **Stations** — build one on a city with 1–3 cards of a single color (a locomotive does not count); at most one station per city across all players. A station lets one route touching that city count as yours for one of your tickets — each station covers at most one ticket. Unused stations are worth +4 points at the end of the game.
-- **Shared lane quota** — parallel routes between the same pair of cities are limited by the map's lane rule, shared across all players, so a lane taken by one player is gone for everyone.
+- **Tunnels** — claiming a colored tunnel means paying the route's cards, drawing three cards, and then playing one extra card for each drawn card of the route's color; a drawn locomotive matches the tunnel's color automatically, so it forces an extra card too. If the route was paid with locomotives only, the extra cards must be locomotives. If you cannot cover them, you abandon the claim: the route's cards come back to your hand and the drawn cards are discarded. A gray tunnel is an ordinary route.
+- **Stations** — build one on a city with 1–3 cards of a single color (any of them may be locomotives); at most one station per city across all players. A station lets a route touching that city count as yours for your tickets; the same station can complete several tickets, but only when they all borrow the same opponent route out of that city. Unused stations are worth +4 points at the end of the game.
+- **Shared lane quota** — parallel routes between the same pair of cities are limited by the map's lane rule, shared across all players, so a lane taken by one player is gone for everyone. And a player can never hold both routes between the same cities, even if two lanes are open.
 
 ## Project Structure
 
@@ -131,7 +131,7 @@ node tests/run.js
 ```
 
 - **loader.test.js** — what the game accepts and refuses from editor map files: versions 1–5, the refusal messages, route flags, coordinates and config
-- **mechanics.test.js** — tunnels (confirm and abandon, the gray-tunnel exception), ferries and locomotive slots, the shared lane quota, stations and their costs, and the endgame that resolves them
+- **mechanics.test.js** — the two-card draw (including the face-up Locomotive rule), tunnels (confirm, abandon, Locomotive-only claims, the gray-tunnel exception), ferries and locomotive slots, the lane quota and the per-player double-route limit, stations and their payments, and the endgame that resolves them
 - **smoke.test.js** — two AI players through the real turn pipeline on the default USA map, with card-conservation checks, then a forced final round ending in a full score table
 
 A failing check prints the reason and exits non-zero.

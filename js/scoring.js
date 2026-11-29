@@ -71,10 +71,11 @@ function calculateFinalScores(players) {
         // Route points (already accumulated)
         const routePoints = player.routePoints;
 
-        // Resolve the stations once, here at the end: a station completes at
-        // most one ticket (through an opponent route), and is worth four
-        // points while it stays unused. Stations never count toward the
-        // longest route.
+        // Resolve the stations once, here at the end: a station completes a
+        // ticket through one opponent route, and may complete several tickets
+        // as long as they all borrow the same route out of its city; it is
+        // worth four points while it stays unused. Stations never count toward
+        // the longest route.
         const plan = player.planTicketStations(opponentRoutesOf(player));
         for (const entry of plan) {
             if (entry.station) entry.station.used = true;
