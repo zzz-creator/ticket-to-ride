@@ -26,18 +26,24 @@ class AIPlayer {
             return { type: 'claim', route: plannedClaim.route, cards: plannedClaim.cards };
         }
 
-        // Priority 3: Draw cards if we need more
+        // Priority 3: build a station if it completes a ticket we can't reach
+        const stationAction = this.findStationToBuild();
+        if (stationAction) {
+            return { type: 'station', city: stationAction.city, color: stationAction.color };
+        }
+
+        // Priority 4: Draw cards if we need more
         if (this.shouldDrawCards()) {
             return this.decideCardDraw();
         }
 
-        // Priority 4: Claim any beneficial route
+        // Priority 5: Claim any beneficial route
         const opportunisticClaim = this.findOpportunisticClaim();
         if (opportunisticClaim) {
             return { type: 'claim', route: opportunisticClaim.route, cards: opportunisticClaim.cards };
         }
 
-        // Priority 5: Draw more destination tickets if doing well
+        // Priority 6: Draw more destination tickets if doing well
         if (this.shouldDrawDestinations()) {
             return { type: 'destinations' };
         }
@@ -81,9 +87,9 @@ class AIPlayer {
         const distances = {};
         const previous = {};
         const previousRoute = {};
-        const unvisited = new Set(Object.keys(MAP_DATA.cities));
+        const unvisited = new Set(Object.keys(activeMap().cities));
 
-        Object.keys(MAP_DATA.cities).forEach(city => {
+        Object.keys(activeMap().cities).forEach(city => {
             distances[city] = Infinity;
         });
         distances[city1] = 0;
@@ -194,9 +200,27 @@ class AIPlayer {
         }
     }
 
+    // A route is playable for us now: its pair still has an open lane at this
+    // player count (the game enforces the same check when we claim), and a
+    // colored tunnel only when our hand covers the worst case of three drawn
+    // cards of the route's color.
+    routePlayable(route) {
+        const gs = this.gameState;
+        if (gs && typeof gs.isRouteClaimable === 'function' && !gs.isRouteClaimable(route)) {
+            return false;
+        }
+        if (route.tunnel && route.color !== 'gray' &&
+            gs && typeof gs.playerCanCoverTunnel === 'function' &&
+            !gs.playerCanCoverTunnel(route, this.player)) {
+            return false;
+        }
+        return true;
+    }
+
     // Find urgent route we can claim
     findUrgentRouteToClaim() {
         for (const route of this.urgentRoutes) {
+            if (!this.routePlayable(route)) continue;
             const combinations = this.player.getValidCombinations(route);
             if (combinations.length > 0) {
                 return {
@@ -221,6 +245,11 @@ class AIPlayer {
                 continue;
             }
 
+            // Skip if the lane is closed or a tunnel we cannot cover
+            if (!this.routePlayable(route)) {
+                continue;
+            }
+
             const combinations = this.player.getValidCombinations(route);
             if (combinations.length > 0) {
                 return {
@@ -232,14 +261,67 @@ class AIPlayer {
         return null;
     }
 
+    // Find a station worth building: one that completes a ticket we can't yet
+    // reach directly, that we can still afford and have left, and that no
+    // station already occupies.
+    findStationToBuild() {
+        const gs = this.gameState;
+        if (!gs || typeof gs.canBuildStation !== 'function' || !gs.canBuildStation(this.player)) {
+            return null;
+        }
+
+        const cost = this.player.nextStationCost();
+        const counts = this.player.getCardCounts();
+        const payable = CARD_COLORS.filter(c => (counts[c] || 0) >= cost);
+        if (payable.length === 0) return null;
+
+        // A station only helps a ticket we do not reach directly
+        const openTickets = this.player.destinationTickets.filter(t =>
+            !this.player.hasConnectedCities(t.city1, t.city2)
+        );
+        if (openTickets.length === 0) return null;
+
+        // The opponent routes a station may borrow from
+        const opponentRoutes = [];
+        for (const cr of gs.claimedRoutes) {
+            if (cr.playerId === this.player.id) continue;
+            const route = activeMap().routes.find(r => r.id === cr.routeId);
+            if (route) opponentRoutes.push(route);
+        }
+        if (opponentRoutes.length === 0) return null;
+
+        const taken = new Set();
+        if (typeof gs.allStationCities === 'function') {
+            gs.allStationCities().forEach(c => taken.add(c));
+        }
+
+        const candidate = { city: null, cost: cost, used: false };
+        for (const cityName of Object.keys(activeMap().cities)) {
+            if (taken.has(cityName)) continue;
+            candidate.city = cityName;
+            for (const ticket of openTickets) {
+                if (this.player.stationBridgesTicket(ticket, candidate, opponentRoutes)) {
+                    return { city: cityName, color: payable[0] };
+                }
+            }
+        }
+
+        return null;
+    }
+
     // Find any beneficial route we can claim
     findOpportunisticClaim() {
         const counts = this.player.getCardCounts();
 
         // Find routes we can claim with current cards
-        for (const route of MAP_DATA.routes) {
+        for (const route of activeMap().routes) {
             // Skip if claimed
             if (this.gameState.claimedRoutes.some(cr => cr.routeId === route.id)) {
+                continue;
+            }
+
+            // Skip if the lane is closed or a tunnel we cannot cover
+            if (!this.routePlayable(route)) {
                 continue;
             }
 

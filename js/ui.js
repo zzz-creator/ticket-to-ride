@@ -45,8 +45,9 @@ class GameUI {
         const containerWidth = container.clientWidth - 16;
         const containerHeight = container.clientHeight - 16;
 
-        // USA map aspect ratio is approximately 1.6:1 (wider than tall)
-        const targetAspect = 1.6;
+        // The map's own aspect (its coordinates were drawn for it); 1.6 is the
+        // USA default, the fallback.
+        const targetAspect = (typeof activeMap === 'function' && activeMap().aspect) || 1.6;
 
         let canvasWidth, canvasHeight;
 
@@ -116,15 +117,15 @@ class GameUI {
 
     // Draw all routes
     drawRoutes() {
-        for (const route of MAP_DATA.routes) {
+        for (const route of activeMap().routes) {
             this.drawRoute(route);
         }
     }
 
     // Draw a single route
     drawRoute(route) {
-        const city1 = MAP_DATA.cities[route.cities[0]];
-        const city2 = MAP_DATA.cities[route.cities[1]];
+        const city1 = activeMap().cities[route.cities[0]];
+        const city2 = activeMap().cities[route.cities[1]];
 
         const start = this.toCanvasCoords(city1.x, city1.y);
         const end = this.toCanvasCoords(city2.x, city2.y);
@@ -155,7 +156,7 @@ class GameUI {
             this.ctx.lineWidth = 8;
         } else {
             // Unclaimed route - use route color
-            this.ctx.strokeStyle = MAP_DATA.colors[route.color] || '#666';
+            this.ctx.strokeStyle = activeMap().colors[route.color] || '#666';
             this.ctx.lineWidth = 4;
 
             // Highlight if hovered
@@ -234,8 +235,8 @@ class GameUI {
         if (!this.highlightedDestination) return;
 
         const { city1, city2 } = this.highlightedDestination;
-        const cityData1 = MAP_DATA.cities[city1];
-        const cityData2 = MAP_DATA.cities[city2];
+        const cityData1 = activeMap().cities[city1];
+        const cityData2 = activeMap().cities[city2];
 
         if (!cityData1 || !cityData2) return;
 
@@ -297,7 +298,7 @@ class GameUI {
 
     // Draw all cities
     drawCities() {
-        for (const [name, city] of Object.entries(MAP_DATA.cities)) {
+        for (const [name, city] of Object.entries(activeMap().cities)) {
             this.drawCity(name, city);
         }
     }
@@ -321,6 +322,16 @@ class GameUI {
         this.ctx.textAlign = 'center';
         this.ctx.textBaseline = 'bottom';
         this.ctx.fillText(name, pos.x, pos.y - 10);
+
+        // A station stands on this city: a ring in its owner's color
+        const stationOwner = this.stationOwnerOf(name);
+        if (stationOwner) {
+            this.ctx.beginPath();
+            this.ctx.arc(pos.x, pos.y, 13, 0, Math.PI * 2);
+            this.ctx.strokeStyle = this.getPlayerColor(stationOwner);
+            this.ctx.lineWidth = 3;
+            this.ctx.stroke();
+        }
     }
 
     // Get player color for rendering
@@ -340,6 +351,15 @@ class GameUI {
         const rect = this.canvas.getBoundingClientRect();
         const x = event.clientX - rect.left;
         const y = event.clientY - rect.top;
+
+        // Building a station: the click picks a city
+        if (game && game.currentAction === 'build-station') {
+            const city = this.findCityAtPosition(x, y);
+            if (city) {
+                game.selectStationCity(city);
+            }
+            return;
+        }
 
         // Check if clicked on a route
         const route = this.findRouteAtPosition(x, y);
@@ -369,14 +389,14 @@ class GameUI {
         let closestRoute = null;
         let closestDist = Infinity;
 
-        for (const route of MAP_DATA.routes) {
+        for (const route of activeMap().routes) {
             // Skip claimed routes
             if (game?.claimedRoutes.some(cr => cr.routeId === route.id)) {
                 continue;
             }
 
-            const city1 = MAP_DATA.cities[route.cities[0]];
-            const city2 = MAP_DATA.cities[route.cities[1]];
+            const city1 = activeMap().cities[route.cities[0]];
+            const city2 = activeMap().cities[route.cities[1]];
 
             const start = this.toCanvasCoords(city1.x, city1.y);
             const end = this.toCanvasCoords(city2.x, city2.y);
@@ -405,6 +425,33 @@ class GameUI {
             }
         }
         return closestRoute;
+    }
+
+    // Find the city under (or near) a point; returns the city name or null.
+    findCityAtPosition(x, y) {
+        let closest = null;
+        let closestDist = 24; // generous hit radius, in pixels
+
+        for (const [name, city] of Object.entries(activeMap().cities)) {
+            const pos = this.toCanvasCoords(city.x, city.y);
+            const dist = Math.sqrt((pos.x - x) ** 2 + (pos.y - y) ** 2);
+            if (dist < closestDist) {
+                closestDist = dist;
+                closest = name;
+            }
+        }
+        return closest;
+    }
+
+    // The owner's color of the station on a city, if any
+    stationOwnerOf(name) {
+        if (!game || !game.playerManager) return null;
+        for (const p of game.playerManager.getAllPlayers()) {
+            for (const s of p.stations) {
+                if (s.city === name) return p.color;
+            }
+        }
+        return null;
     }
 
     // Calculate distance from point to line segment
@@ -453,6 +500,11 @@ class GameUI {
             const score = player.routePoints;
             const cardCount = player.getTotalCards();
 
+            const stationConfig = (activeMap().config && activeMap().config.stationsPerPlayer) || 0;
+            const stationSpan = stationConfig > 0
+                ? `<span title="Stations on: ${player.stations.map(s => s.city).join(', ') || 'none'}">Stations: ${player.stations.length}/${stationConfig}</span>`
+                : '';
+
             item.innerHTML = `
                 <div class="player-name">${player.name}${player.isAI ? ' (AI)' : ''}</div>
                 <div class="player-stats">
@@ -460,6 +512,7 @@ class GameUI {
                     <span>Trains: ${player.trainsRemaining}</span>
                     <span>Cards: ${cardCount}</span>
                     <span>Tickets: ${player.destinationTickets.length}</span>
+                    ${stationSpan}
                 </div>
             `;
 
@@ -683,7 +736,9 @@ class GameUI {
             <div class="route-info-line"><strong>Route:</strong> ${route.cities[0]} → ${route.cities[1]}</div>
             <div class="route-info-line"><strong>Length:</strong> ${route.length} trains</div>
             <div class="route-info-line"><strong>Color:</strong> ${route.color}</div>
-            <div class="route-info-line"><strong>Points:</strong> ${MAP_DATA.routeScoring[route.length]}</div>
+            <div class="route-info-line"><strong>Points:</strong> ${route.points !== undefined ? route.points : activeMap().routeScoring[route.length]}</div>
+            ${route.tunnel && route.color !== 'gray' ? '<div class="route-info-line"><strong>Tunnel:</strong> you draw three extra cards; each drawn card of this color costs one more card of that color or a locomotive</div>' : ''}
+            ${route.ferry ? '<div class="route-info-line"><strong>Ferry:</strong> at least one locomotive card is required</div>' : ''}
         `;
 
         cardSelection.innerHTML = '<h4>Select cards to use:</h4>';
@@ -729,6 +784,136 @@ class GameUI {
         modal.classList.remove('hidden');
     }
 
+    // Refresh the setup screen after a map has been loaded: the map's name,
+    // the player count it allows, and the player configuration.
+    refreshSetupScreen() {
+        const config = (typeof activeMap === 'function' && activeMap().config) || {};
+
+        const subtitle = document.getElementById('setup-subtitle');
+        if (subtitle) subtitle.textContent = config.name || 'Custom Map';
+
+        const select = document.getElementById('num-players');
+        if (select && config.players) {
+            const min = config.players.min;
+            const max = config.players.max;
+            const current = parseInt(select.value, 10) || min;
+
+            select.innerHTML = '';
+            for (let n = min; n <= max; n++) {
+                const option = document.createElement('option');
+                option.value = String(n);
+                option.textContent = `${n} Player${n > 1 ? 's' : ''}`;
+                select.appendChild(option);
+            }
+            select.value = String(Math.min(Math.max(current, min), max));
+        }
+
+        if (game) game.updatePlayerConfig();
+    }
+
+    // Show the tunnel modal: three cards have been drawn, and each drawn card
+    // of the route's color costs one more card of that color or a locomotive.
+    showTunnelModal(route, drawn, required, counts, onConfirm, onAbandon) {
+        const modal = document.getElementById('tunnel-modal');
+        const details = document.getElementById('tunnel-details');
+
+        const color = route.color;
+        const colorHave = counts[color] || 0;
+        const locoHave = counts[LOCOMOTIVE] || 0;
+        const colorMax = Math.min(required, colorHave);
+        const locoMax = Math.min(required, locoHave);
+
+        const chips = drawn.map(c =>
+            `<span class="tunnel-chip card-${c}">${c === LOCOMOTIVE ? 'WILD' : c.charAt(0).toUpperCase()}</span>`
+        ).join(' ');
+
+        details.innerHTML = `
+            <div class="route-info-line"><strong>Route:</strong> ${route.cities[0]} → ${route.cities[1]}</div>
+            <div class="route-info-line"><strong>You drew:</strong> ${chips}</div>
+            <div class="route-info-line">Each drawn card of <strong>${color}</strong> costs one more ${color} card or a locomotive</div>
+            <div class="route-info-line"><strong>In your hand:</strong> ${colorHave} ${color}, ${locoHave} locomotive${locoHave === 1 ? '' : 's'}</div>
+            <div class="tunnel-pay-row">
+                <label for="tunnel-color-count">${color} cards:
+                    <input id="tunnel-color-count" type="number" min="0" max="${colorMax}" value="0"></label>
+                <label for="tunnel-loco-count">Locomotives:
+                    <input id="tunnel-loco-count" type="number" min="0" max="${locoMax}" value="0"></label>
+            </div>
+        `;
+
+        const colorInput = details.querySelector('#tunnel-color-count');
+        const locoInput = details.querySelector('#tunnel-loco-count');
+        const confirmBtn = document.getElementById('confirm-tunnel');
+        const abandonBtn = document.getElementById('abandon-tunnel');
+
+        const read = () => [
+            Math.max(0, Math.min(parseInt(colorInput.value, 10) || 0, colorMax)),
+            Math.max(0, Math.min(parseInt(locoInput.value, 10) || 0, locoMax))
+        ];
+        const update = () => {
+            const [cv, lv] = read();
+            confirmBtn.disabled = (cv + lv) < required;
+        };
+        colorInput.addEventListener('input', update);
+        locoInput.addEventListener('input', update);
+        update();
+
+        confirmBtn.onclick = () => {
+            const [cv, lv] = read();
+            modal.classList.add('hidden');
+            onConfirm(cv, lv);
+        };
+
+        abandonBtn.onclick = () => {
+            modal.classList.add('hidden');
+            onAbandon();
+        };
+
+        modal.classList.remove('hidden');
+    }
+
+    // Show the station modal: pay the cost in cards of one color (discarded).
+    showStationModal(city, cost, payables, onConfirm) {
+        const modal = document.getElementById('station-modal');
+        const details = document.getElementById('station-details');
+        const choices = document.getElementById('station-color-choices');
+        const confirmBtn = document.getElementById('confirm-station');
+        const cancelBtn = document.getElementById('cancel-station');
+
+        details.innerHTML = `
+            <div class="route-info-line"><strong>City:</strong> ${city}</div>
+            <div class="route-info-line"><strong>Cost:</strong> ${cost} card${cost === 1 ? '' : 's'} of one color, discarded</div>
+            <div class="route-info-line">Pick a color to pay with:</div>
+        `;
+
+        choices.innerHTML = '';
+        let selected = null;
+
+        for (const color of payables) {
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = `station-color-chip card-${color}`;
+            chip.textContent = color === LOCOMOTIVE ? 'WILD' : color.charAt(0).toUpperCase();
+            chip.addEventListener('click', () => {
+                selected = color;
+                choices.querySelectorAll('.station-color-chip').forEach(c => c.classList.remove('selected'));
+                chip.classList.add('selected');
+                confirmBtn.disabled = false;
+            });
+            choices.appendChild(chip);
+        }
+
+        confirmBtn.disabled = true;
+        confirmBtn.onclick = () => {
+            if (!selected) return;
+            modal.classList.add('hidden');
+            onConfirm(selected);
+        };
+
+        cancelBtn.onclick = () => modal.classList.add('hidden');
+
+        modal.classList.remove('hidden');
+    }
+
     // Show game over modal
     showGameOverModal(scores) {
         const modal = document.getElementById('gameover-modal');
@@ -747,6 +932,7 @@ class GameUI {
                     <div class="final-score-breakdown">
                         Routes: ${score.routePoints} |
                         Tickets: ${score.ticketPoints > 0 ? '+' : ''}${score.ticketPoints} |
+                        ${score.stationPoints ? `Stations: +${score.stationPoints} |` : ''}
                         ${score.hasLongestRoute ? `Longest Route: +${score.longestRouteBonus}` : ''}
                     </div>
                 </div>
@@ -768,10 +954,12 @@ class GameUI {
     }
 
     // Update action buttons state
-    updateActionButtons(canDraw, canClaim, canDestinations) {
+    updateActionButtons(canDraw, canClaim, canDestinations, canStation) {
         document.getElementById('btn-draw-cards').disabled = !canDraw;
         document.getElementById('btn-claim-route').disabled = !canClaim;
         document.getElementById('btn-draw-destinations').disabled = !canDestinations;
+        const stationBtn = document.getElementById('btn-build-station');
+        if (stationBtn) stationBtn.disabled = !canStation;
     }
 
     // Set action message

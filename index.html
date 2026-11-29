@@ -11,7 +11,7 @@
     <div id="setup-screen" class="screen">
         <div class="setup-container">
             <h1>Ticket to Ride</h1>
-            <h2>USA Edition</h2>
+            <h2 id="setup-subtitle">USA Edition</h2>
 
             <div class="player-setup">
                 <h3>Game Setup</h3>
@@ -27,6 +27,11 @@
 
                 <div id="player-config">
                     <!-- Player configuration will be generated here -->
+                </div>
+
+                <div class="map-load">
+                    <button id="btn-load-map" class="btn-secondary">Load map file (from the editor)</button>
+                    <input type="file" id="map-file-input" accept=".json,application/json" style="display:none">
                 </div>
 
                 <button id="start-game" class="btn-primary">Start Game</button>
@@ -68,6 +73,7 @@
                     <button id="btn-draw-cards" class="action-btn">Draw Train Cards</button>
                     <button id="btn-claim-route" class="action-btn">Claim Route</button>
                     <button id="btn-draw-destinations" class="action-btn">Draw Destinations</button>
+                    <button id="btn-build-station" class="action-btn" disabled>Build Station</button>
                 </div>
                 <div id="action-status">
                     <p id="action-message">Select an action</p>
@@ -140,6 +146,38 @@
         </div>
     </div>
 
+    <!-- Modal: Tunnel check -->
+    <div id="tunnel-modal" class="modal hidden">
+        <div class="modal-content">
+            <h3>Claim a Tunnel</h3>
+            <p id="tunnel-instruction">Claiming this tunnel drew three cards. Cover each drawn card of the route's color with one more card of that color or a locomotive, or abandon the claim (the route's cards come back to your hand).</p>
+            <div id="tunnel-details">
+                <!-- Tunnel details will be shown here -->
+            </div>
+            <div class="modal-buttons">
+                <button id="confirm-tunnel" class="btn-primary" disabled>Claim Tunnel</button>
+                <button id="abandon-tunnel" class="btn-secondary">Abandon Claim</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal: Build a Station -->
+    <div id="station-modal" class="modal hidden">
+        <div class="modal-content">
+            <h3>Build a Station</h3>
+            <div id="station-details">
+                <!-- Station details will be shown here -->
+            </div>
+            <div id="station-color-choices" class="station-color-choices">
+                <!-- Payable colors will be shown here -->
+            </div>
+            <div class="modal-buttons">
+                <button id="confirm-station" class="btn-primary" disabled>Build Station</button>
+                <button id="cancel-station" class="btn-secondary">Cancel</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Modal: Game Over -->
     <div id="gameover-modal" class="modal hidden">
         <div class="modal-content gameover-content">
@@ -167,6 +205,7 @@
 
     <!-- Scripts -->
     <script src="js/map-data.js"></script>
+    <script src="js/map-loader.js"></script>
     <script src="js/cards.js"></script>
     <script src="js/player.js"></script>
     <script src="js/scoring.js"></script>

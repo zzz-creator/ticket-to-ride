@@ -3,6 +3,23 @@
 const STARTING_TRAINS = 45;
 const INITIAL_CARDS = 4;
 
+// Stations are worth four points each while unused at the end.
+const STATION_POINTS = 4;
+
+// The wagons a player starts with: the map's setup says, and the USA default
+// is the fallback.
+function startingTrains() {
+    const map = (typeof globalThis !== 'undefined' && globalThis.MAP_DATA) || (typeof MAP_DATA !== 'undefined' ? MAP_DATA : null);
+    const wagons = map && map.config ? Number(map.config.wagonsPerPlayer) : undefined;
+    return Number.isFinite(wagons) && wagons > 0 ? wagons : STARTING_TRAINS;
+}
+
+// How many locomotive cards a route demands: its slots, or one for a plain ferry.
+function requiredLocomotives(route) {
+    if (route.locomotiveSlots && route.locomotiveSlots.length) return route.locomotiveSlots.length;
+    return route.ferry ? 1 : 0;
+}
+
 class Player {
     constructor(id, name, color, isAI = false) {
         this.id = id;
@@ -13,7 +30,11 @@ class Player {
         // Resources
         this.trainCards = [];
         this.destinationTickets = [];
-        this.trainsRemaining = STARTING_TRAINS;
+        this.trainsRemaining = startingTrains();
+
+        // Stations (Europe rule): built during play on a city.
+        // Each is { city: name, cost: n, used: false }; a station completes at most one ticket.
+        this.stations = [];
 
         // Claimed routes
         this.claimedRoutes = [];
@@ -78,8 +99,10 @@ class Player {
         // Reduce trains
         this.trainsRemaining -= route.length;
 
-        // Add route points
-        this.routePoints += MAP_DATA.routeScoring[route.length];
+        // Add route points: the route's own value if the map sets one,
+        // otherwise the standard table for its length.
+        const scoring = activeMap().routeScoring || {};
+        this.routePoints += route.points !== undefined ? route.points : (scoring[route.length] || 0);
 
         return true;
     }
@@ -91,15 +114,15 @@ class Player {
             return false;
         }
 
-        // Check if has the cards
+        // Check if has the cards (ferries and locomotive slots demand locomotives)
         const counts = this.getCardCounts();
-        return canClaimRoute(this.trainCards, route.color, route.length);
+        return canClaimRoute(this.trainCards, route.color, route.length, requiredLocomotives(route));
     }
 
     // Get valid card combinations for a route
     getValidCombinations(route) {
         const counts = this.getCardCounts();
-        return getValidCardCombinations(counts, route.color, route.length);
+        return getValidCardCombinations(counts, route.color, route.length, requiredLocomotives(route));
     }
 
     // Check if player has connected two cities
@@ -132,13 +155,99 @@ class Player {
         return false;
     }
 
-    // Check destination ticket completion status
-    getTicketStatus(ticket) {
+    // --- Train stations (Europe rule) ---
+
+    // Stations this player may still build.
+    stationsRemaining(maxStations) {
+        return Math.max(0, maxStations - this.stations.length);
+    }
+
+    // The cost of the next station: one, two or three cards of one color.
+    nextStationCost() {
+        return Math.min(3, this.stations.length + 1);
+    }
+
+    // A station may not sit on a city where another station already does
+    // (this player's or another player's).
+    canBuildStationInCity(city, citiesTaken) {
+        return !citiesTaken.has(city) && !this.stations.some(s => s.city === city);
+    }
+
+    buildStationInCity(city) {
+        const cost = this.nextStationCost();
+        this.stations.push({ city: city, cost: cost, used: false });
+        return this.stations[this.stations.length - 1];
+    }
+
+    // A station at city C lets the owner treat one opponent route that touches C
+    // as their own for one ticket: their own connection reaches C, and the other
+    // end of an opponent route out of C reaches the other ticket city.
+    stationBridgesTicket(ticket, station, opponentRoutes) {
+        const a = ticket.city1;
+        const b = ticket.city2;
+        const c = station.city;
+
+        const bridgeFrom = (side, other) => {
+            if (!this.hasConnectedCities(side, c)) return false;
+            for (const route of opponentRoutes) {
+                let next = null;
+                if (route.cities[0] === c) next = route.cities[1];
+                else if (route.cities[1] === c) next = route.cities[0];
+                else continue;
+                // An opponent route that runs straight from the station city to
+                // the other ticket city completes the ticket (hasConnectedCities
+                // is true for a city against itself).
+                if (next !== side && this.hasConnectedCities(next, other)) return true;
+            }
+            return false;
+        };
+
+        return bridgeFrom(a, b) || bridgeFrom(b, a);
+    }
+
+    // Which ticket each station completes (at most one ticket per station).
+    // Pure: it does not mark stations used; the endgame does, once.
+    planTicketStations(opponentRoutes) {
+        const plan = [];
+        const taken = new Set();
+        for (const ticket of this.destinationTickets) {
+            const direct = this.hasConnectedCities(ticket.city1, ticket.city2);
+            let station = null;
+            if (!direct) {
+                for (const candidate of this.stations) {
+                    if (candidate.used || taken.has(candidate)) continue;
+                    if (this.stationBridgesTicket(ticket, candidate, opponentRoutes)) {
+                        station = candidate;
+                        break;
+                    }
+                }
+            }
+            if (station) taken.add(station);
+            plan.push({ ticket: ticket, completed: direct || station !== null, station: station });
+        }
+        return plan;
+    }
+
+    // Check destination ticket completion status. A station can complete the
+    // ticket when opponent routes are given; this does not consume the station.
+    getTicketStatus(ticket, opponentRoutes) {
         const connected = this.hasConnectedCities(ticket.city1, ticket.city2);
+        let viaStation = null;
+        if (!connected && opponentRoutes) {
+            for (const candidate of this.stations) {
+                if (candidate.used) continue;
+                if (this.stationBridgesTicket(ticket, candidate, opponentRoutes)) {
+                    viaStation = candidate;
+                    break;
+                }
+            }
+        }
+        const completed = connected || viaStation !== null;
         return {
             ticket: ticket,
-            completed: connected,
-            points: connected ? ticket.points : -ticket.points
+            completed: completed,
+            viaStation: viaStation,
+            points: completed ? ticket.points : -ticket.points
         };
     }
 
@@ -147,17 +256,19 @@ class Player {
         return this.destinationTickets.map(t => this.getTicketStatus(t));
     }
 
-    // Calculate total score including destination tickets
-    calculateTotalScore() {
+    // Points from stations: four each while unused at the end.
+    stationPoints() {
+        return this.stations.filter(s => !s.used).length * STATION_POINTS;
+    }
+
+    // Calculate total score including destination tickets. Stations are not
+    // counted until the endgame resolves them (planTicketStations + stationPoints).
+    calculateTotalScore(opponentRoutes) {
         let total = this.routePoints;
 
         // Add/subtract destination ticket points
-        for (const ticket of this.destinationTickets) {
-            if (this.hasConnectedCities(ticket.city1, ticket.city2)) {
-                total += ticket.points;
-            } else {
-                total -= ticket.points;
-            }
+        for (const entry of this.planTicketStations(opponentRoutes || [])) {
+            total += entry.completed ? entry.ticket.points : -entry.ticket.points;
         }
 
         return total;
@@ -205,7 +316,8 @@ class Player {
                 routeId: c.route.id,
                 cardsUsed: [...c.cardsUsed]
             })),
-            routePoints: this.routePoints
+            routePoints: this.routePoints,
+            stations: this.stations.map(s => ({ city: s.city, cost: s.cost, used: s.used }))
         };
     }
 
@@ -219,6 +331,7 @@ class Player {
         this.destinationTickets = state.destinationTickets.map(t => ({ ...t }));
         this.trainsRemaining = state.trainsRemaining;
         this.routePoints = state.routePoints;
+        this.stations = (state.stations || []).map(s => ({ city: s.city, cost: s.cost, used: s.used }));
         // Note: claimedRoutes need route objects, should be restored with full route data
     }
 }
@@ -297,5 +410,8 @@ class PlayerManager {
 
 // Export for use in other modules
 if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { Player, PlayerManager, STARTING_TRAINS, INITIAL_CARDS };
+    module.exports = {
+        Player, PlayerManager, STARTING_TRAINS, INITIAL_CARDS, STATION_POINTS,
+        startingTrains, requiredLocomotives
+    };
 }

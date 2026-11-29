@@ -17,8 +17,9 @@ const TRAIN_CARD_COUNTS = {
     'locomotive': 14
 };
 
-// All 30 destination tickets for USA edition
-const DESTINATION_TICKETS = [
+// All 30 destination tickets for USA edition. A map loaded through
+// map-loader.js reassigns this in place.
+let DESTINATION_TICKETS = [
     { id: 1, city1: 'Los Angeles', city2: 'New York', points: 21 },
     { id: 2, city1: 'Duluth', city2: 'Houston', points: 8 },
     { id: 3, city1: 'Sault Ste Marie', city2: 'Nashville', points: 8 },
@@ -81,7 +82,11 @@ class CardDeck {
 
     // Create the destination ticket deck
     createDestinationDeck() {
-        this.destinationDeck = [...DESTINATION_TICKETS];
+        // A loaded map replaces the tickets: in a browser build the loader
+        // reassigns the binding above, in a Node build it puts them on the
+        // global object, so look there first.
+        const source = (typeof globalThis !== 'undefined' && globalThis.DESTINATION_TICKETS) || DESTINATION_TICKETS;
+        this.destinationDeck = [...source];
     }
 
     // Fisher-Yates shuffle for train deck
@@ -130,6 +135,16 @@ class CardDeck {
             this.reshuffleDiscard();
         }
         return this.trainDeck.pop() || null;
+    }
+
+    // Draw several cards from the train deck (the tunnel rule draws three)
+    drawTrainCards(count) {
+        const drawn = [];
+        for (let i = 0; i < count; i++) {
+            const card = this.drawTrainCard();
+            if (card) drawn.push(card);
+        }
+        return drawn;
     }
 
     // Draw a face-up card by index
@@ -201,10 +216,13 @@ function countCardsByColor(cards) {
     return counts;
 }
 
-// Helper function to check if player can claim a route
-function canClaimRoute(handCards, routeColor, routeLength) {
+// Helper function to check if player can claim a route.
+// requiredLocos is the number of locomotive cards the route demands (a ferry's
+// slots, or one for a plain ferry); the locomotives count into the length.
+function canClaimRoute(handCards, routeColor, routeLength, requiredLocos = 0) {
     const counts = countCardsByColor(handCards);
     const locomotives = counts[LOCOMOTIVE] || 0;
+    if (locomotives < requiredLocos) return false;
 
     if (routeColor === 'gray') {
         // Gray routes can use any single color
@@ -220,10 +238,12 @@ function canClaimRoute(handCards, routeColor, routeLength) {
     }
 }
 
-// Get valid card combinations to claim a route
-function getValidCardCombinations(handCounts, routeColor, routeLength) {
+// Get valid card combinations to claim a route.
+// Combinations that do not cover requiredLocos locomotives are not valid.
+function getValidCardCombinations(handCounts, routeColor, routeLength, requiredLocos = 0) {
     const combinations = [];
     const locomotives = handCounts[LOCOMOTIVE] || 0;
+    if (locomotives < requiredLocos) return combinations;
 
     const colorsToCheck = routeColor === 'gray' ? CARD_COLORS : [routeColor];
 
@@ -233,7 +253,7 @@ function getValidCardCombinations(handCounts, routeColor, routeLength) {
 
         if (totalAvailable >= routeLength) {
             // Generate all valid combinations of this color + locomotives
-            for (let locoUsed = 0; locoUsed <= Math.min(locomotives, routeLength); locoUsed++) {
+            for (let locoUsed = requiredLocos; locoUsed <= Math.min(locomotives, routeLength); locoUsed++) {
                 const colorNeeded = routeLength - locoUsed;
                 if (colorCount >= colorNeeded) {
                     combinations.push({

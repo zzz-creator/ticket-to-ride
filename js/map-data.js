@@ -1,7 +1,9 @@
 // Ticket to Ride USA Map Data
-// Contains all cities and routes for the classic USA board
+// Contains all cities and routes for the classic USA board.
+// This is the default map; a map file loaded through map-loader.js reassigns
+// MAP_DATA (and the destination tickets) in its place.
 
-const MAP_DATA = {
+let MAP_DATA = {
     // City positions (x, y as percentages of canvas for responsive rendering)
     cities: {
         'Vancouver': { x: 10, y: 8, name: 'Vancouver' },
@@ -158,14 +160,17 @@ const MAP_DATA = {
         { id: 98, cities: ['New Orleans', 'Miami'], length: 6, color: 'red', parallel: null }
     ],
 
-    // Route scoring by length
+    // Route scoring by length. The standard table, extended to length 8 the
+    // way the editor's is, so longer routes on other maps still score.
     routeScoring: {
         1: 1,
         2: 2,
         3: 4,
         4: 7,
         5: 10,
-        6: 15
+        6: 15,
+        7: 18,
+        8: 21
     },
 
     // Color definitions for rendering
@@ -182,12 +187,37 @@ const MAP_DATA = {
     },
 
     // Player train colors
-    playerColors: ['red', 'blue', 'green', 'yellow', 'black']
+    playerColors: ['red', 'blue', 'green', 'yellow', 'black'],
+
+    // Game setup for this map (see map-loader.js for the fields a loaded map carries).
+    // The USA map: 45 wagons, 3 tickets dealt and 2 kept, no stations, 2-5 players,
+    // the standard lane rule.
+    config: {
+        name: 'USA',
+        wagonsPerPlayer: 45,
+        startingTickets: 3,
+        keptTickets: 2,
+        stationsPerPlayer: 0,
+        players: { min: 2, max: 5 },
+        laneRule: null
+    },
+
+    // The canvas aspect this map's coordinates were drawn for. A loaded map
+    // carries its own, taken from its board frame (map-loader.js).
+    aspect: 1.6
 };
+
+// The map in play. A loaded map reassigns the MAP_DATA binding in a browser
+// build and puts the same value on the global object in a Node test build, so
+// look at the global object first and fall back to this file's default.
+function activeMap() {
+    if (typeof globalThis !== 'undefined' && globalThis.MAP_DATA) return globalThis.MAP_DATA;
+    return MAP_DATA;
+}
 
 // Helper function to find a route between two cities
 function findRoute(city1, city2) {
-    return MAP_DATA.routes.filter(route => {
+    return activeMap().routes.filter(route => {
         return (route.cities[0] === city1 && route.cities[1] === city2) ||
                (route.cities[0] === city2 && route.cities[1] === city1);
     });
@@ -195,7 +225,7 @@ function findRoute(city1, city2) {
 
 // Helper function to get all routes from a city
 function getRoutesFromCity(city) {
-    return MAP_DATA.routes.filter(route => route.cities.includes(city));
+    return activeMap().routes.filter(route => route.cities.includes(city));
 }
 
 // Helper function to get connected cities
@@ -212,5 +242,5 @@ function getConnectedCities(city) {
 
 // Export for use in other modules
 if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { MAP_DATA, findRoute, getRoutesFromCity, getConnectedCities };
+    module.exports = { MAP_DATA, activeMap, findRoute, getRoutesFromCity, getConnectedCities };
 }

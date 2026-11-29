@@ -21,10 +21,41 @@ class Game {
         document.getElementById('num-players').addEventListener('change', () => this.updatePlayerConfig());
         document.getElementById('start-game').addEventListener('click', () => this.startGame());
 
+        // Load a map file written by the editor
+        const loadMapBtn = document.getElementById('btn-load-map');
+        const mapFileInput = document.getElementById('map-file-input');
+        if (loadMapBtn && mapFileInput) {
+            loadMapBtn.addEventListener('click', () => mapFileInput.click());
+            mapFileInput.addEventListener('change', () => {
+                const file = mapFileInput.files && mapFileInput.files[0];
+                if (file) this.loadMapFile(file);
+                mapFileInput.value = ''; // allow reading the same file twice
+            });
+        }
+
         // Action buttons
         document.getElementById('btn-draw-cards').addEventListener('click', () => this.startDrawCards());
         document.getElementById('btn-claim-route').addEventListener('click', () => this.startClaimRoute());
         document.getElementById('btn-draw-destinations').addEventListener('click', () => this.startDrawDestinations());
+        const stationBtn = document.getElementById('btn-build-station');
+        if (stationBtn) stationBtn.addEventListener('click', () => this.startBuildStation());
+    }
+
+    // Read a map file picked by the player and put it in play
+    loadMapFile(file) {
+        const reader = new FileReader();
+        reader.onload = () => {
+            try {
+                const { map, tickets } = loadMap(String(reader.result));
+                ui.refreshSetupScreen();
+                ui.showToast(`Loaded ${map.config.name} (${tickets.length} tickets)`, 'success', 4000);
+            } catch (err) {
+                console.error('Could not load map:', err.message);
+                ui.showToast(err.message, 'warning', 6000);
+            }
+        };
+        reader.onerror = () => ui.showToast('The file could not be read.', 'warning', 6000);
+        reader.readAsText(file);
     }
 
     // Initialize setup screen
@@ -70,7 +101,12 @@ class Game {
 
     // Start the game
     startGame() {
-        const numPlayers = parseInt(document.getElementById('num-players').value);
+        const config = activeMap().config;
+        let numPlayers = parseInt(document.getElementById('num-players').value, 10) || 2;
+        const min = (config && config.players && config.players.min) || 2;
+        const max = (config && config.players && config.players.max) || 5;
+        numPlayers = Math.max(min, Math.min(max, numPlayers));
+
         const colors = ['red', 'blue', 'green', 'yellow', 'black'];
 
         // Create players
@@ -106,13 +142,17 @@ class Game {
 
     // Deal initial destination tickets to all players
     async dealInitialDestinations() {
+        const config = activeMap().config;
+        const dealCount = (config && config.startingTickets) || 3;
+        const minKeep = (config && config.keptTickets) || 2;
+
         for (const player of this.playerManager.getAllPlayers()) {
-            const tickets = this.cardDeck.drawDestinationTickets(3);
+            const tickets = this.cardDeck.drawDestinationTickets(dealCount);
 
             if (player.isAI) {
                 // AI chooses tickets
                 const ai = new AIPlayer(player, this);
-                const kept = ai.chooseDestinationsToKeep(tickets, 2);
+                const kept = ai.chooseDestinationsToKeep(tickets, minKeep);
                 const returned = tickets.filter(t => !kept.includes(t));
                 player.addDestinationTickets(kept);
                 this.cardDeck.returnDestinationTickets(returned);
@@ -120,7 +160,7 @@ class Game {
             } else {
                 // Human chooses tickets
                 await new Promise(resolve => {
-                    ui.showDestinationModal(tickets, 2, (kept, returned) => {
+                    ui.showDestinationModal(tickets, minKeep, (kept, returned) => {
                         player.addDestinationTickets(kept);
                         this.cardDeck.returnDestinationTickets(returned);
                         ui.addLogEntry(`${player.name} kept ${kept.length} destination tickets`, 'destination');
@@ -143,7 +183,7 @@ class Game {
         this.cardsDrawnThisTurn = 0;
 
         ui.render();
-        ui.updateActionButtons(true, true, this.cardDeck.getDestinationDeckCount() > 0);
+        ui.updateActionButtons(true, true, this.cardDeck.getDestinationDeckCount() > 0, this.canBuildStation(player));
         ui.setActionMessage(`${player.name}'s turn - choose an action`);
         ui.setActiveAction(null);
 
@@ -179,6 +219,10 @@ class Game {
                     await this.aiDrawDestinations(player, ai);
                     break;
 
+                case 'station':
+                    await this.aiBuildStation(player, action.city, action.color);
+                    break;
+
                 default:
                     // Fallback: just draw from deck
                     await this.aiDrawCards(player, ai, { source: 'deck' });
@@ -192,6 +236,22 @@ class Game {
 
     // AI claims a route
     async aiClaimRoute(player, route, cards) {
+        // The lane may have stopped being in play since the AI decided (another
+        // lane was claimed); drawing is the safe fallback.
+        if (!this.isRouteClaimable(route)) {
+            const ai = new AIPlayer(player, this);
+            await this.aiDrawCards(player, ai, { source: 'deck' });
+            return;
+        }
+
+        // A tunnel: pay the route's cards, draw three, then cover each drawn
+        // card of the route's color. The AI only claims a tunnel when its hand
+        // covers the worst case (playerCanCoverTunnel), so it always can.
+        if (route.tunnel && route.color !== 'gray') {
+            await this.aiClaimTunnel(player, route, cards);
+            return;
+        }
+
         // Remove cards from hand
         const removed = [];
         removed.push(...player.removeTrainCards(cards.color, cards.colorCount));
@@ -204,7 +264,37 @@ class Game {
         // Discard used cards
         this.cardDeck.discardCards(removed);
 
-        ui.addLogEntry(`${player.name} claimed ${route.cities[0]} → ${route.cities[1]}`, 'claim');
+        const points = route.points !== undefined ? route.points : activeMap().routeScoring[route.length];
+        ui.addLogEntry(`${player.name} claimed ${route.cities[0]} → ${route.cities[1]} for ${points} points`, 'claim');
+        ui.render();
+
+        this.checkEndGame(player);
+        this.endTurn();
+    }
+
+    // AI claims a tunnel: the pre-check guarantees the hand covers three drawn
+    // cards of the route's color, so the AI pays the worst case and claims.
+    async aiClaimTunnel(player, route, cards) {
+        const removed = [];
+        removed.push(...player.removeTrainCards(cards.color, cards.colorCount));
+        removed.push(...player.removeTrainCards(LOCOMOTIVE, cards.locomotiveCount));
+
+        const drawn = this.cardDeck.drawTrainCards(3);
+        const required = drawn.filter(c => c === route.color).length;
+        const counts = player.getCardCounts();
+        const colorUsed = Math.min(counts[route.color] || 0, required);
+        const locoUsed = required - colorUsed;
+
+        const extra = [];
+        extra.push(...player.removeTrainCards(route.color, colorUsed));
+        extra.push(...player.removeTrainCards(LOCOMOTIVE, locoUsed));
+
+        player.claimRoute(route, removed.concat(extra));
+        this.claimedRoutes.push({ routeId: route.id, playerId: player.id });
+        this.cardDeck.discardCards(removed.concat(extra, drawn));
+
+        const points = route.points !== undefined ? route.points : activeMap().routeScoring[route.length];
+        ui.addLogEntry(`${player.name} claimed the tunnel ${route.cities[0]} → ${route.cities[1]} for ${points} points`, 'claim');
         ui.render();
 
         this.checkEndGame(player);
@@ -400,6 +490,15 @@ class Game {
             return;
         }
 
+        // Check the lane rule: only so many of the pair's lanes are in play
+        // at this number of players
+        const laneInfo = this.laneInfo(route);
+        if (laneInfo.claimed >= laneInfo.allowed) {
+            ui.setActionMessage(`Only ${laneInfo.allowed} of this route's ${laneInfo.lanes} lane${laneInfo.lanes > 1 ? 's' : ''} are in play at ${this.playerManager.getPlayerCount()} players!`);
+            ui.clearRouteSelection();
+            return;
+        }
+
         // Check if player has enough trains
         if (player.trainsRemaining < route.length) {
             ui.setActionMessage('Not enough trains!');
@@ -416,9 +515,14 @@ class Game {
             return;
         }
 
-        // Show modal for card selection
+        // Show modal for card selection. A tunnel is paid first; the extra
+        // draw happens only after the player confirms the cards.
         ui.showRouteClaimModal(route, combinations, (selectedCards) => {
-            this.claimRoute(route, selectedCards);
+            if (route.tunnel && route.color !== 'gray') {
+                this.beginTunnelCheck(route, selectedCards);
+            } else {
+                this.claimRoute(route, selectedCards);
+            }
         });
     }
 
@@ -438,10 +542,189 @@ class Game {
         // Discard used cards
         this.cardDeck.discardCards(removed);
 
-        ui.addLogEntry(`${player.name} claimed ${route.cities[0]} → ${route.cities[1]} for ${MAP_DATA.routeScoring[route.length]} points`, 'claim');
+        const points = route.points !== undefined ? route.points : activeMap().routeScoring[route.length];
+        ui.addLogEntry(`${player.name} claimed ${route.cities[0]} → ${route.cities[1]} for ${points} points`, 'claim');
         ui.render();
 
         this.checkEndGame(player);
+        this.endTurn();
+    }
+
+    // --- Lane rule (parallel routes) ---
+
+    // The lanes of a route: every route naming the same two cities, in either
+    // order. Lanes are found by the stop pair, never by id.
+    lanesOfPair(route) {
+        const key = [route.cities[0], route.cities[1]].sort().join('\u0001');
+        return activeMap().routes.filter(r => [r.cities[0], r.cities[1]].sort().join('\u0001') === key);
+    }
+
+    // How many of the pair's lanes are in play at this number of players, and
+    // how many are already claimed.
+    laneInfo(route) {
+        const lanes = this.lanesOfPair(route);
+        const laneIds = new Set(lanes.map(r => r.id));
+        const laneRule = (activeMap().config && activeMap().config.laneRule) || null;
+        const allowed = lanesUsableAt(this.playerManager.getPlayerCount(), lanes.length, laneRule);
+        const claimed = this.claimedRoutes.filter(cr => laneIds.has(cr.routeId)).length;
+        return { lanes: lanes.length, allowed: allowed, claimed: claimed };
+    }
+
+    // A route is claimable while its pair still has an open lane.
+    isRouteClaimable(route) {
+        const info = this.laneInfo(route);
+        return info.claimed < info.allowed;
+    }
+
+    // --- Tunnels (Europe rule) ---
+
+    // The AI's conservative check: its hand covers the worst case, all three
+    // drawn cards of the route's color.
+    playerCanCoverTunnel(route, player) {
+        if (!route.tunnel) return true;
+        if (route.color === 'gray') return true; // a neutral tunnel has no color to match
+        const counts = player.getCardCounts();
+        return (counts[route.color] || 0) + (counts[LOCOMOTIVE] || 0) >= 3;
+    }
+
+    // The human's tunnel flow: the route's cards are paid, three cards are
+    // drawn, and each drawn card of the route's color demands one more card of
+    // that color or a locomotive. Abandoning returns the route's cards to the
+    // hand and discards the drawn cards.
+    beginTunnelCheck(route, combo) {
+        const player = this.playerManager.getCurrentPlayer();
+
+        // Pay the route's cards (returned to the hand if the claim is abandoned)
+        const removed = [];
+        removed.push(...player.removeTrainCards(combo.color, combo.colorCount));
+        removed.push(...player.removeTrainCards(LOCOMOTIVE, combo.locomotiveCount));
+
+        const drawn = this.cardDeck.drawTrainCards(3);
+        const required = drawn.filter(c => c === route.color).length;
+        const counts = player.getCardCounts();
+
+        return new Promise(resolve => {
+            ui.showTunnelModal(route, drawn, required, counts,
+                (colorUsed, locoUsed) => {
+                    const extra = [];
+                    extra.push(...player.removeTrainCards(route.color, colorUsed));
+                    extra.push(...player.removeTrainCards(LOCOMOTIVE, locoUsed));
+                    this.finishClaim(route, removed.concat(extra), drawn);
+                    resolve();
+                },
+                () => {
+                    this.abandonTunnel(removed, drawn);
+                    resolve();
+                });
+        });
+    }
+
+    // Finish a tunnel claim: the route's cards, the extra cards and the drawn
+    // cards all go to the discard.
+    finishClaim(route, cardsUsed, drawn) {
+        const player = this.playerManager.getCurrentPlayer();
+
+        player.claimRoute(route, cardsUsed);
+        this.claimedRoutes.push({ routeId: route.id, playerId: player.id });
+        this.cardDeck.discardCards(cardsUsed.concat(drawn));
+
+        const points = route.points !== undefined ? route.points : activeMap().routeScoring[route.length];
+        ui.addLogEntry(`${player.name} claimed the tunnel ${route.cities[0]} → ${route.cities[1]} for ${points} points`, 'claim');
+        ui.render();
+
+        this.checkEndGame(player);
+        this.endTurn();
+    }
+
+    // Abandon a tunnel claim: the route's cards go back to the hand, the drawn
+    // cards are discarded, and the turn ends.
+    abandonTunnel(removed, drawn) {
+        const player = this.playerManager.getCurrentPlayer();
+        player.addTrainCards(removed);
+        this.cardDeck.discardCards(drawn);
+        ui.addLogEntry(`${player.name} abandoned the tunnel claim`, 'info');
+        ui.render();
+        this.endTurn();
+    }
+
+    // --- Stations (Europe rule) ---
+
+    // A player may still build a station on this map.
+    canBuildStation(player) {
+        const config = activeMap().config;
+        if (!config || config.stationsPerPlayer === 0) return false;
+        return player.stationsRemaining(config.stationsPerPlayer) > 0;
+    }
+
+    // The cities that already carry a station (of any player).
+    allStationCities() {
+        const cities = new Set();
+        for (const p of this.playerManager.getAllPlayers()) {
+            for (const s of p.stations) cities.add(s.city);
+        }
+        return cities;
+    }
+
+    // Start the build-station action: the human then clicks a city on the map.
+    startBuildStation() {
+        const player = this.playerManager.getCurrentPlayer();
+        if (player.isAI) return;
+
+        if (!this.canBuildStation(player)) {
+            ui.setActionMessage('You cannot build a station here!');
+            return;
+        }
+
+        this.currentAction = 'build-station';
+        ui.setActiveAction('build-station');
+        ui.setActionMessage('Click a city on the map to build a station there');
+        ui.updateActionButtons(false, false, false, false);
+    }
+
+    // A city was clicked while building a station.
+    selectStationCity(city) {
+        const player = this.playerManager.getCurrentPlayer();
+        if (player.isAI || this.currentAction !== 'build-station') return;
+
+        if (!player.canBuildStationInCity(city, this.allStationCities())) {
+            ui.setActionMessage('A station already stands on that city!');
+            return;
+        }
+
+        const cost = player.nextStationCost();
+        const counts = player.getCardCounts();
+        const payables = CARD_COLORS.filter(c => (counts[c] || 0) >= cost);
+        if (payables.length === 0) {
+            ui.setActionMessage(`You need ${cost} cards of one color to build a station!`);
+            return;
+        }
+
+        ui.showStationModal(city, cost, payables, (color) => {
+            this.buildStation(player, city, color);
+        });
+    }
+
+    // Build a station: pay the cost (the cards are discarded) and place it.
+    buildStation(player, city, color) {
+        const cost = player.nextStationCost();
+        const removed = player.removeTrainCards(color, cost);
+        this.cardDeck.discardCards(removed);
+        player.buildStationInCity(city);
+
+        ui.addLogEntry(`${player.name} built a station on ${city}`, 'info');
+        ui.render();
+        this.endTurn();
+    }
+
+    // The AI builds a station: it pays the cost and places it.
+    async aiBuildStation(player, city, color) {
+        const cost = player.nextStationCost();
+        const removed = player.removeTrainCards(color, cost);
+        this.cardDeck.discardCards(removed);
+        player.buildStationInCity(city);
+
+        ui.addLogEntry(`${player.name} built a station on ${city}`, 'info');
+        ui.render();
         this.endTurn();
     }
 

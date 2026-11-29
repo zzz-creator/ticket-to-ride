@@ -874,6 +874,88 @@ body {
     color: white;
 }
 
+/* Tunnel modal */
+#tunnel-details {
+    padding: 15px;
+    background: var(--bg-tertiary);
+    border-radius: 8px;
+    margin: 15px 0;
+}
+
+.tunnel-chip {
+    display: inline-flex;
+    justify-content: center;
+    align-items: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 6px;
+    margin: 0 4px;
+    font-weight: bold;
+}
+
+.tunnel-pay-row {
+    display: flex;
+    gap: 25px;
+    margin-top: 15px;
+    flex-wrap: wrap;
+}
+
+.tunnel-pay-row label {
+    font-weight: bold;
+}
+
+.tunnel-pay-row input {
+    width: 70px;
+    padding: 8px;
+    border-radius: 6px;
+    border: 2px solid var(--bg-tertiary);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    text-align: center;
+    margin-left: 8px;
+}
+
+/* Station modal */
+#station-details {
+    padding: 15px;
+    background: var(--bg-tertiary);
+    border-radius: 8px;
+    margin: 15px 0;
+}
+
+.station-color-choices {
+    display: flex;
+    gap: 10px;
+    margin: 15px 0;
+    flex-wrap: wrap;
+}
+
+.station-color-chip {
+    width: 48px;
+    height: 48px;
+    border-radius: 8px;
+    border: 3px solid transparent;
+    font-size: 1.3em;
+    font-weight: bold;
+    cursor: pointer;
+    transition: all 0.15s;
+}
+
+.station-color-chip:hover {
+    transform: translateY(-2px);
+}
+
+.station-color-chip.selected {
+    border-color: #fff;
+    box-shadow: 0 0 0 2px var(--success), 0 4px 10px rgba(0, 0, 0, 0.4);
+}
+
+/* Map load control on the setup screen */
+.map-load {
+    margin: 15px 0;
+    text-align: center;
+}
+
 /* Player border colors */
 .player-color-red { border-left-color: var(--player-red) !important; }
 .player-color-blue { border-left-color: var(--player-blue) !important; }

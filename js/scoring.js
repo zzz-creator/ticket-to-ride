@@ -60,37 +60,58 @@ function calculateFinalScores(players) {
         .filter(lr => lr.length === maxRouteLength && lr.length > 0)
         .map(lr => lr.player.id);
 
-    for (const player of players) {
-        const ticketStatuses = player.getAllTicketStatuses();
+    // The routes of every other player: what a player's stations may borrow
+    // from when completing a ticket.
+    const opponentRoutesOf = (player) =>
+        players
+            .filter(p => p.id !== player.id)
+            .flatMap(p => p.claimedRoutes.map(c => c.route));
 
+    for (const player of players) {
         // Route points (already accumulated)
         const routePoints = player.routePoints;
+
+        // Resolve the stations once, here at the end: a station completes at
+        // most one ticket (through an opponent route), and is worth four
+        // points while it stays unused. Stations never count toward the
+        // longest route.
+        const plan = player.planTicketStations(opponentRoutesOf(player));
+        for (const entry of plan) {
+            if (entry.station) entry.station.used = true;
+        }
 
         // Destination ticket points
         let ticketPoints = 0;
         const completedTickets = [];
         const failedTickets = [];
 
-        for (const status of ticketStatuses) {
-            ticketPoints += status.points;
-            if (status.completed) {
-                completedTickets.push(status.ticket);
+        for (const entry of plan) {
+            if (entry.completed) {
+                ticketPoints += entry.ticket.points;
+                completedTickets.push(entry.ticket);
             } else {
-                failedTickets.push(status.ticket);
+                ticketPoints -= entry.ticket.points;
+                failedTickets.push(entry.ticket);
             }
         }
+
+        // Points from the stations that no ticket needed
+        const stationPoints = player.stationPoints();
 
         // Longest route bonus
         const hasLongestRoute = longestRouteWinners.includes(player.id);
         const longestRouteBonus = hasLongestRoute ? LONGEST_ROUTE_BONUS : 0;
 
         // Total score
-        const totalScore = routePoints + ticketPoints + longestRouteBonus;
+        const totalScore = routePoints + ticketPoints + stationPoints + longestRouteBonus;
 
         scores.push({
             player: player,
             routePoints: routePoints,
             ticketPoints: ticketPoints,
+            stationPoints: stationPoints,
+            stationsUsed: player.stations.filter(s => s.used).length,
+            stationsUnused: player.stations.filter(s => !s.used).length,
             completedTickets: completedTickets,
             failedTickets: failedTickets,
             longestRouteLength: longestRoutes.find(lr => lr.player.id === player.id).length,
@@ -111,7 +132,11 @@ function calculateFinalScores(players) {
             return b.completedTickets.length - a.completedTickets.length;
         }
         // Tiebreaker 2: longest route
-        return b.longestRouteLength - a.longestRouteLength;
+        if (b.longestRouteLength !== a.longestRouteLength) {
+            return b.longestRouteLength - a.longestRouteLength;
+        }
+        // Tiebreaker 3: fewest stations used
+        return a.stationsUsed - b.stationsUsed;
     });
 
     return scores;
@@ -137,7 +162,7 @@ function getScoreBreakdown(player) {
 
 // Route length to points conversion
 function getRoutePoints(length) {
-    return MAP_DATA.routeScoring[length] || 0;
+    return activeMap().routeScoring[length] || 0;
 }
 
 // Export for use in other modules
