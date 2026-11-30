@@ -716,7 +716,11 @@ class GameUI {
         }
 
         // Update deck count
-        document.getElementById('deck-count').textContent = `Deck: ${game.cardDeck.getTrainDeckCount()}`;
+        document.getElementById('deck-count').textContent = `Deck: ${game.cardDeck.getTotalRemainingTrainCards()}`;
+        if (game.cardDeck._reshuffled) {
+            game.cardDeck._reshuffled = false;
+            this.showToast('Discard pile reshuffled into deck', 'info', 2500);
+        }
 
         // Deck click handler
         document.getElementById('train-deck').onclick = () => game.handleDeckClick();

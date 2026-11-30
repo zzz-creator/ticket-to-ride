@@ -2,12 +2,18 @@
 // Strategic AI that plans routes, collects cards, and blocks opponents
 
 class AIPlayer {
-    constructor(player, gameState) {
+    constructor(player, gameState, difficulty = 'medium') {
         this.player = player;
         this.gameState = gameState;
+        this.difficulty = difficulty;
+        this.mistakeRate = difficulty === 'easy' ? 0.25 : difficulty === 'hard' ? 0 : 0.05;
+        this.planningDepth = difficulty === 'easy' ? 1 : difficulty === 'hard' ? 3 : 2;
         this.plannedPath = [];
         this.targetColors = {};
         this.urgentRoutes = [];
+        this._pathCache = {};
+        this._opponentTickets = null;
+        this.endgame = false;
     }
 
     // Main decision function - returns the action to take
@@ -48,15 +54,47 @@ class AIPlayer {
             return { type: 'destinations' };
         }
 
+        // No dead turns: if we can't draw train cards (empty deck + empty face-up),
+        // try drawing destinations anyway before stalling.
+        const deck = this.gameState.cardDeck;
+        const canDrawTrain = (deck.trainDeck.length > 0 || deck.trainDiscard.length > 0 ||
+            (deck.faceUpCards || []).some(c => c));
+        if (!canDrawTrain && deck.getDestinationDeckCount() > 0) {
+            return { type: 'destinations' };
+        }
+
         // Default: draw cards
-        return this.decideCardDraw();
+        const action = this.decideCardDraw();
+        if (!action) return { type: 'draw', source: 'deck' };
+        return action;
     }
 
     // Update AI strategy based on current game state
     updateStrategy() {
+        this._pathCache = {};
+        this._opponentTickets = null;
+        const gs = this.gameState;
+        this.endgame = this.player.trainsRemaining <= 3 ||
+            (gs && gs.playerManager && gs.playerManager.getAllPlayers().some(p => p !== this.player && p.trainsRemaining <= 2));
         this.analyzePlannedPath();
         this.identifyTargetColors();
         this.findUrgentRoutes();
+    }
+
+    // Cached opponent open tickets
+    opponentOpenTickets() {
+        if (this._opponentTickets) return this._opponentTickets;
+        const gs = this.gameState;
+        const result = [];
+        if (gs && gs.playerManager) {
+            for (const p of gs.playerManager.getAllPlayers()) {
+                if (p === this.player) continue;
+                const open = (p.destinationTickets || []).filter(t => !p.hasConnectedCities(t.city1, t.city2));
+                result.push({ player: p, tickets: open });
+            }
+        }
+        this._opponentTickets = result;
+        return result;
     }
 
     // Analyze and plan the best path for destination tickets
@@ -77,6 +115,9 @@ class AIPlayer {
 
     // Find best path between two cities using available/claimable routes
     findBestPath(city1, city2) {
+        const cacheKey = city1 + '|' + city2;
+        if (this._pathCache[cacheKey] !== undefined) return this._pathCache[cacheKey];
+
         const claimedByOthers = new Set(
             this.gameState.claimedRoutes
                 .filter(cr => cr.playerId !== this.player.id)
@@ -136,7 +177,7 @@ class AIPlayer {
         }
 
         // Reconstruct path
-        if (distances[city2] === Infinity) return null;
+        if (distances[city2] === Infinity) { this._pathCache[cacheKey] = null; return null; }
 
         const path = [];
         let current = city2;
@@ -145,6 +186,7 @@ class AIPlayer {
             current = previous[current];
         }
 
+        this._pathCache[cacheKey] = path;
         return path;
     }
 
@@ -160,13 +202,15 @@ class AIPlayer {
 
             const color = route.color;
             if (color === 'gray') {
-                // For gray routes, determine best color based on hand
+                // For gray routes, determine best color based on hand + locomotives
                 const counts = this.player.getCardCounts();
+                const loco = counts[LOCOMOTIVE] || 0;
                 let bestColor = 'red';
-                let bestCount = 0;
+                let bestEffective = -1;
                 for (const c of CARD_COLORS) {
-                    if (counts[c] > bestCount) {
-                        bestCount = counts[c];
+                    const effective = (counts[c] || 0) + loco;
+                    if (effective > bestEffective) {
+                        bestEffective = effective;
                         bestColor = c;
                     }
                 }
@@ -371,8 +415,14 @@ class AIPlayer {
     shouldDrawCards() {
         const totalCards = this.player.getTotalCards();
 
-        // Always draw if we have few cards
-        if (totalCards < 4) return true;
+        // Always draw if we have no cards
+        if (totalCards === 0) return true;
+
+        // Always draw if we have very few cards
+        if (totalCards < 3) return true;
+
+        // Hoarding guard: stop drawing colored cards if hand is large
+        if (totalCards > 18) return false;
 
         // Check if we have enough for any planned route
         let hasEnoughForSomething = false;
@@ -393,26 +443,45 @@ class AIPlayer {
     // Decide which card to draw
     decideCardDraw() {
         const faceUp = this.gameState.cardDeck.faceUpCards;
+        const counts = this.player.getCardCounts();
+        const loco = counts[LOCOMOTIVE] || 0;
 
-        // Check if any face-up card matches our target colors
+        // Compute deficit per color: how many more we need for planned routes
+        const deficits = {};
+        for (const color of CARD_COLORS) deficits[color] = 0;
+        for (const [color, need] of Object.entries(this.targetColors)) {
+            if (deficits[color] === undefined) deficits[color] = 0;
+            const effective = (counts[color] || 0) + loco;
+            deficits[color] = Math.max(0, need - effective);
+        }
+
+        // Locomotive reservation: if a tunnel or ferry is planned, keep 1 loco
+        const hasTunnelOrFerry = this.plannedPath.some(r => r.tunnel || r.ferry);
+        const reservedLoco = hasTunnelOrFerry ? 1 : 0;
+        const spendableLoco = Math.max(0, loco - reservedLoco);
+
+        // Score each face-up card
         let bestCard = null;
         let bestPriority = -1;
-
         for (let i = 0; i < faceUp.length; i++) {
             const card = faceUp[i];
             if (!card) continue;
 
             let priority = 0;
-
             if (card === LOCOMOTIVE) {
-                // Locomotives are valuable but cost both draws
-                priority = 3;
+                // Only take if it unblocks something and we can spare it
+                const totalDeficit = Object.values(deficits).reduce((a, b) => a + b, 0);
+                if (totalDeficit > 0 && spendableLoco >= 0) {
+                    priority = 2.5;
+                } else {
+                    priority = 0.5;
+                }
+            } else if (deficits[card] > 0) {
+                priority = deficits[card] + 1;
             } else if (this.targetColors[card]) {
-                // Cards we need for planned routes
-                priority = this.targetColors[card];
-            } else {
-                // Any colored card is somewhat useful
                 priority = 0.5;
+            } else {
+                priority = 0.2;
             }
 
             if (priority > bestPriority) {
@@ -421,12 +490,12 @@ class AIPlayer {
             }
         }
 
-        // If best option is locomotive and it's worth it, take it
-        if (bestCard && bestCard.card === LOCOMOTIVE && bestPriority >= 3) {
+        // Take locomotive only if it's the best and worth a full turn
+        if (bestCard && bestCard.card === LOCOMOTIVE && bestPriority >= 2.5) {
             return { type: 'draw', source: 'faceUp', index: bestCard.index };
         }
 
-        // Otherwise prefer face-up colored cards or deck
+        // Prefer face-up colored cards with deficit
         if (bestCard && bestCard.card !== LOCOMOTIVE && bestPriority >= 1) {
             return { type: 'draw', source: 'faceUp', index: bestCard.index };
         }
@@ -515,11 +584,16 @@ async function executeAITurn(player, gameState, callbacks) {
                 await delay(AI_ACTION_DELAY);
                 // Second draw if not locomotive
                 if (gameState.cardDeck.faceUpCards[action.index] !== LOCOMOTIVE) {
-                    const secondAction = ai.decideCardDraw();
-                    if (secondAction.source === 'faceUp') {
-                        callbacks.onDrawFaceUp(secondAction.index);
-                    } else {
-                        callbacks.onDrawDeck();
+                    const deck = gameState.cardDeck;
+                    const canDraw = (deck.trainDeck.length > 0 || deck.trainDiscard.length > 0 ||
+                        (deck.faceUpCards || []).some(c => c));
+                    if (canDraw) {
+                        const secondAction = ai.decideCardDraw();
+                        if (secondAction.source === 'faceUp') {
+                            callbacks.onDrawFaceUp(secondAction.index);
+                        } else {
+                            callbacks.onDrawDeck();
+                        }
                     }
                 }
             } else {

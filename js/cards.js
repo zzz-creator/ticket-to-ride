@@ -174,10 +174,19 @@ class CardDeck {
 
     // Reshuffle discard pile into draw pile
     reshuffleDiscard() {
-        if (this.trainDiscard.length === 0) return;
-        this.trainDeck = [...this.trainDiscard];
+        if (this.trainDiscard.length === 0) return false;
+        // Merge with any cards still in the draw pile instead of replacing,
+        // so a stray call can never discard in-play cards.
+        this.trainDeck = this.trainDeck.concat(this.trainDiscard);
         this.trainDiscard = [];
         this.shuffleTrainDeck();
+        this._reshuffled = true;
+        return true;
+    }
+
+    // Total train cards not currently in players' hands or face-up
+    getTotalRemainingTrainCards() {
+        return this.trainDeck.length + this.trainDiscard.length;
     }
 
     // Add cards to discard pile
