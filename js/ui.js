@@ -59,6 +59,7 @@ class GameUI {
     // Resize canvas to fit container
     resizeCanvas() {
         const container = document.getElementById('board-area');
+        if (!container || !this.canvas) return;
 
         // Get container dimensions
         const containerWidth = container.clientWidth - 16;

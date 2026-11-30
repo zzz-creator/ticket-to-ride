@@ -47,7 +47,10 @@ class Game {
         reader.onload = () => {
             try {
                 const { map, tickets } = loadMap(String(reader.result));
-                if (ui && typeof ui.resizeCanvas === 'function') ui.resizeCanvas();
+                // The canvas only exists once a game has started; on the setup
+                // screen there is nothing to resize (initialize() will size it
+                // from the new map's aspect ratio when the game begins).
+                if (ui && ui.canvas && typeof ui.resizeCanvas === 'function') ui.resizeCanvas();
                 ui.refreshSetupScreen();
                 ui.showToast(`Loaded ${map.config.name} (${tickets.length} tickets)`, 'success', 4000);
             } catch (err) {
