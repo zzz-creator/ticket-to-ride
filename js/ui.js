@@ -219,8 +219,9 @@ class GameUI {
         let emphasis = 0;
         if (this.hoveredRoute === route) emphasis = 1;
         if (this.selectedRoute === route) emphasis = 2;
+        const claimedColor = claimed ? this.getPlayerColor(game.playerManager.getPlayer(claimed.playerId).color) : null;
         for (const slot of layout.slots) {
-            this.drawWagonSlot(slot, layout, scale, emphasis);
+            this.drawWagonSlot(slot, layout, scale, emphasis, claimedColor);
         }
     }
 
@@ -235,7 +236,7 @@ class GameUI {
 
     // One wagon slot: the editor's outlined space, with its glyph or the
     // locomotive its route marks for the slot. emphasis is 0, hover or select.
-    drawWagonSlot(slot, layout, scale, emphasis) {
+    drawWagonSlot(slot, layout, scale, emphasis, claimedColor) {
         const ctx = this.ctx;
         const board = this.boardContext();
         const shape = layout.style.wagonShape;
@@ -264,7 +265,7 @@ class GameUI {
         ctx.strokeStyle = emphasis ? '#721c24' : '#4d4942';
         ctx.lineWidth = (emphasis === 2 ? 8 : emphasis === 1 ? 6 : 5) * px(1);
         ctx.stroke(outline);
-        ctx.fillStyle = '#fffaf0';
+        ctx.fillStyle = claimedColor || '#fffaf0';
         ctx.fill(outline);
         ctx.strokeStyle = layout.style.routeColor;
         ctx.lineWidth = (shape === 'heavy' ? 5 : 3) * px(1);
