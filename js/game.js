@@ -155,7 +155,8 @@ class Game {
 
             if (player.isAI) {
                 // AI chooses tickets
-                const ai = new AIPlayer(player, this);
+                const aiDifficulty = (document.getElementById('ai-difficulty') && document.getElementById('ai-difficulty').value) || 'medium';
+const ai = new AIPlayer(player, this, aiDifficulty);
                 const kept = ai.chooseDestinationsToKeep(tickets, minKeep);
                 const returned = tickets.filter(t => !kept.includes(t));
                 player.addDestinationTickets(kept);
@@ -206,7 +207,8 @@ class Game {
         // Small delay before AI acts
         await this.delay(800);
 
-        const ai = new AIPlayer(player, this);
+        const aiDifficulty = (document.getElementById('ai-difficulty') && document.getElementById('ai-difficulty').value) || 'medium';
+const ai = new AIPlayer(player, this, aiDifficulty);
         const action = ai.decideAction();
 
         try {
@@ -243,7 +245,8 @@ class Game {
         // The lane may have stopped being in play since the AI decided (another
         // lane was claimed); drawing is the safe fallback.
         if (!this.isRouteClaimable(route)) {
-            const ai = new AIPlayer(player, this);
+            const aiDifficulty = (document.getElementById('ai-difficulty') && document.getElementById('ai-difficulty').value) || 'medium';
+const ai = new AIPlayer(player, this, aiDifficulty);
             await this.aiDrawCards(player, ai, { source: 'deck' });
             return;
         }

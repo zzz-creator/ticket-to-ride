@@ -32,6 +32,14 @@ class AIPlayer {
             return { type: 'claim', route: plannedClaim.route, cards: plannedClaim.cards };
         }
 
+        // Priority 2.5: Block an opponent's high-value route (medium+ only)
+        if (this.planningDepth >= 2 && Math.random() >= this.mistakeRate) {
+            const blockClaim = this.findBlockingClaim();
+            if (blockClaim) {
+                return { type: 'claim', route: blockClaim.route, cards: blockClaim.cards };
+            }
+        }
+
         // Priority 3: build a station if it completes a ticket we can't reach
         const stationAction = this.findStationToBuild();
         if (stationAction) {
@@ -101,15 +109,29 @@ class AIPlayer {
     analyzePlannedPath() {
         this.plannedPath = [];
 
+        // Score each open ticket by feasibility, points, and network overlap
+        const scored = [];
         for (const ticket of this.player.destinationTickets) {
-            if (!this.player.hasConnectedCities(ticket.city1, ticket.city2)) {
-                const path = this.findBestPath(ticket.city1, ticket.city2);
-                if (path) {
-                    this.plannedPath.push(...path.filter(r =>
-                        !this.plannedPath.some(p => p.id === r.id)
-                    ));
-                }
-            }
+            if (this.player.hasConnectedCities(ticket.city1, ticket.city2)) continue;
+            const path = this.findBestPath(ticket.city1, ticket.city2);
+            if (!path) continue;
+            const effort = path.reduce((s, r) => s + r.length, 0);
+            const overlap = path.filter(r =>
+                this.player.claimedRoutes.some(cr => cr.route.id === r.id) ||
+                this.plannedPath.some(p => p.id === r.id)
+            ).length;
+            scored.push({ ticket, path, score: (ticket.points / Math.max(1, effort)) + overlap * 0.5 });
+        }
+
+        // Focus on top tickets based on planning depth
+        scored.sort((a, b) => b.score - a.score);
+        const focusCount = this.planningDepth;
+        const focused = scored.slice(0, focusCount);
+
+        for (const { path } of focused) {
+            this.plannedPath.push(...path.filter(r =>
+                !this.plannedPath.some(p => p.id === r.id)
+            ));
         }
     }
 
@@ -256,7 +278,13 @@ class AIPlayer {
         if (route.tunnel && route.color !== 'gray' &&
             gs && typeof gs.playerCanCoverTunnel === 'function' &&
             !gs.playerCanCoverTunnel(route, this.player)) {
-            return false;
+            // Relaxed: allow if holding length+1 cards (one extra) instead of worst case
+            const counts = this.player.getCardCounts();
+            const loco = counts[LOCOMOTIVE] || 0;
+            const colorCount = counts[route.color] || 0;
+            if (colorCount + loco < route.length + 1) {
+                return false;
+            }
         }
         return true;
     }
@@ -305,6 +333,52 @@ class AIPlayer {
         return null;
     }
 
+    // Find an opponent's high-value route to block (denial play)
+    findBlockingClaim() {
+        const threshold = this.difficulty === 'hard' ? 8 : 12;
+        let bestRoute = null;
+        let bestScore = 0;
+        let bestCombos = null;
+
+        for (const route of activeMap().routes) {
+            // Skip if already claimed
+            if (this.gameState.claimedRoutes.some(cr => cr.routeId === route.id)) continue;
+            if (!this.routePlayable(route)) continue;
+            if (this.player.trainsRemaining < route.length) continue;
+
+            const combos = this.player.getValidCombinations(route);
+            if (combos.length === 0) continue;
+
+            // Don't block a route that completes our own open ticket
+            const helpsUs = this.player.destinationTickets.some(t => {
+                if (this.player.hasConnectedCities(t.city1, t.city2)) return false;
+                const path = this.findBestPath(t.city1, t.city2);
+                return path && path.some(r => r.id === route.id);
+            });
+            if (helpsUs) continue;
+
+            // Score: how many opponent ticket points this route sits on
+            let score = 0;
+            for (const { player, tickets } of this.opponentOpenTickets()) {
+                for (const ticket of tickets) {
+                    const path = this.findBestPath(ticket.city1, ticket.city2);
+                    if (path && path.some(r => r.id === route.id)) {
+                        score += ticket.points;
+                    }
+                }
+            }
+
+            if (score >= threshold && score > bestScore) {
+                bestScore = score;
+                bestRoute = route;
+                bestCombos = combos;
+            }
+        }
+
+        if (!bestRoute) return null;
+        return { route: bestRoute, cards: this.selectBestCombination(bestCombos) };
+    }
+
     // Find a station worth building: one that completes a ticket we can't yet
     // reach directly, that we can still afford and have left, and that no
     // station already occupies.
@@ -345,17 +419,45 @@ class AIPlayer {
             gs.allStationCities().forEach(c => taken.add(c));
         }
 
-        const candidate = { city: null, cost: cost, used: false };
+        // Score candidate cities by tickets bridged x points / cost
+        let bestCity = null;
+        let bestScore = 0;
+        const threshold = this.difficulty === 'hard' ? 5 : this.difficulty === 'medium' ? 8 : 0;
+
         for (const cityName of Object.keys(activeMap().cities)) {
             if (taken.has(cityName)) continue;
-            candidate.city = cityName;
+            const candidate = { city: cityName, cost: cost, used: false };
+            let bridgedPoints = 0;
+            let bridgedCount = 0;
             for (const ticket of openTickets) {
                 if (this.player.stationBridgesTicket(ticket, candidate, opponentRoutes)) {
-                    return { city: cityName, color: color };
+                    bridgedPoints += ticket.points;
+                    bridgedCount++;
+                }
+            }
+            if (bridgedCount === 0) continue;
+            const score = bridgedPoints / cost;
+            if (score > bestScore && score >= threshold) {
+                bestScore = score;
+                bestCity = cityName;
+            }
+        }
+
+        // Easy: first-fit fallback
+        if (!bestCity && this.difficulty === 'easy') {
+            const candidate = { city: null, cost: cost, used: false };
+            for (const cityName of Object.keys(activeMap().cities)) {
+                if (taken.has(cityName)) continue;
+                candidate.city = cityName;
+                for (const ticket of openTickets) {
+                    if (this.player.stationBridgesTicket(ticket, candidate, opponentRoutes)) {
+                        return { city: cityName, color: color };
+                    }
                 }
             }
         }
 
+        if (bestCity) return { city: bestCity, color: color };
         return null;
     }
 
@@ -363,7 +465,8 @@ class AIPlayer {
     findOpportunisticClaim() {
         const counts = this.player.getCardCounts();
 
-        // Find routes we can claim with current cards
+        // Collect all affordable, claimable routes
+        const candidates = [];
         for (const route of activeMap().routes) {
             // Skip if claimed
             if (this.gameState.claimedRoutes.some(cr => cr.routeId === route.id)) {
@@ -387,21 +490,43 @@ class AIPlayer {
                     cr.route.cities.includes(route.cities[1])
                 );
 
-            if (connectsToNetwork) {
-                const combinations = this.player.getValidCombinations(route);
-                if (combinations.length > 0) {
-                    // Prefer longer routes (more points per card)
-                    if (route.length >= 3) {
-                        return {
-                            route: route,
-                            cards: this.selectBestCombination(combinations)
-                        };
+            if (!connectsToNetwork && !this.endgame) continue;
+
+            const combinations = this.player.getValidCombinations(route);
+            if (combinations.length === 0) continue;
+
+            // Hand balance: boost if this route consumes excess color
+            let balanceBonus = 0;
+            for (const color of CARD_COLORS) {
+                if ((counts[color] || 0) >= 8) {
+                    if (route.color === color || route.color === 'gray') {
+                        balanceBonus += 1;
                     }
                 }
             }
+
+            candidates.push({ route, combinations, balanceBonus });
         }
 
-        return null;
+        if (candidates.length === 0) return null;
+
+        // Sort: endgame prefers longest; otherwise prefer length >= 3 with balance bonus
+        candidates.sort((a, b) => {
+            if (this.endgame) return b.route.length - a.route.length;
+            const aScore = (a.route.length >= 3 ? a.route.length : 0) + a.balanceBonus;
+            const bScore = (b.route.length >= 3 ? b.route.length : 0) + b.balanceBonus;
+            return bScore - aScore;
+        });
+
+        const best = candidates[0];
+        if (!this.endgame && best.route.length < 3 && best.balanceBonus === 0) {
+            return null;
+        }
+
+        return {
+            route: best.route,
+            cards: this.selectBestCombination(best.combinations)
+        };
     }
 
     // Select the best card combination (minimize locomotive usage)
@@ -434,6 +559,27 @@ class AIPlayer {
                 hasEnoughForSomething = true;
                 break;
             }
+        }
+
+        // In endgame, only draw if a planned route is one card short
+        if (this.endgame) {
+            for (const route of this.plannedPath) {
+                if (this.player.claimedRoutes.some(cr => cr.route.id === route.id)) continue;
+                if (this.gameState.claimedRoutes.some(cr => cr.routeId === route.id)) continue;
+                const combos = this.player.getValidCombinations(route);
+                // Check if any combo needs exactly 1 more card
+                if (combos.length === 0) {
+                    // Could be one card short
+                    const counts = this.player.getCardCounts();
+                    const loco = counts[LOCOMOTIVE] || 0;
+                    const color = route.color === 'gray' ? null : route.color;
+                    if (color) {
+                        const have = (counts[color] || 0) + loco;
+                        if (have === route.length - 1) return true;
+                    }
+                }
+            }
+            return false;
         }
 
         // Draw more if we can't claim anything planned
@@ -506,6 +652,9 @@ class AIPlayer {
 
     // Decide whether to draw new destination tickets
     shouldDrawDestinations() {
+        // Never draw destinations in endgame
+        if (this.endgame) return false;
+
         // Only if we're doing well on current tickets
         const statuses = this.player.getAllTicketStatuses();
         const completed = statuses.filter(s => s.completed).length;
