@@ -16,6 +16,13 @@ class GameUI {
         this.width = 0;
         this.height = 0;
 
+        // The board's render context (map-render.js), cached per map.
+        this._boardMap = null;
+        this._boardCtx = null;
+
+        // The map's own artwork, once its image has loaded.
+        this._bgImage = null;
+
         // Bind methods
         this.handleCanvasClick = this.handleCanvasClick.bind(this);
         this.handleCanvasMove = this.handleCanvasMove.bind(this);
@@ -26,6 +33,18 @@ class GameUI {
         this.canvas = document.getElementById('game-canvas');
         this.ctx = this.canvas.getContext('2d');
         this.resizeCanvas();
+
+        // The map's own artwork, if it carries one (the Europe board does); the
+        // parchment and grid below draw without it, so a slow image is no loss.
+        const render = activeMap().render;
+        if (render && render.backgroundImage && render.backgroundImage.dataUrl) {
+            const image = new Image();
+            image.onload = () => {
+                this._bgImage = image;
+                this.render();
+            };
+            image.src = render.backgroundImage.dataUrl;
+        }
 
         // Event listeners
         window.addEventListener('resize', () => this.resizeCanvas());
@@ -94,17 +113,38 @@ class GameUI {
         this.ctx.clearRect(0, 0, this.width, this.height);
     }
 
-    // Draw background
+    // Draw background: the editor's parchment board with its 24px grid, and
+    // the map's own artwork where it lies, cropped the way the editor crops it.
     drawBackground() {
-        // Gradient background for map
-        const gradient = this.ctx.createRadialGradient(
-            this.width / 2, this.height / 2, 0,
-            this.width / 2, this.height / 2, this.width
-        );
-        gradient.addColorStop(0, '#3d5a4a');
-        gradient.addColorStop(1, '#2d4a3e');
-        this.ctx.fillStyle = gradient;
-        this.ctx.fillRect(0, 0, this.width, this.height);
+        const ctx = this.ctx;
+        ctx.fillStyle = '#f7f1e5';
+        ctx.fillRect(0, 0, this.width, this.height);
+
+        // The editor's grid: 24px squares, #6b675f at 11%.
+        ctx.strokeStyle = 'rgba(107, 103, 95, 0.11)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let x = 0.5; x <= this.width; x += 24) { ctx.moveTo(x, 0); ctx.lineTo(x, this.height); }
+        for (let y = 0.5; y <= this.height; y += 24) { ctx.moveTo(0, y); ctx.lineTo(this.width, y); }
+        ctx.stroke();
+
+        const image = this.boardContext().backgroundImage;
+        if (image && this._bgImage) {
+            const bg = MapRender.backgroundSource(image);
+            const s = this.boardContext().scale;
+            ctx.save();
+            ctx.globalAlpha = bg.opacity;
+            if (bg.rotation) {
+                const cx = (bg.dx + bg.dw / 2) * s;
+                const cy = (bg.dy + bg.dh / 2) * s;
+                ctx.translate(cx, cy);
+                ctx.rotate(bg.rotation * Math.PI / 180);
+                ctx.translate(-cx, -cy);
+            }
+            ctx.drawImage(this._bgImage, bg.sx, bg.sy, bg.sw, bg.sh,
+                bg.dx * s, bg.dy * s, bg.dw * s, bg.dh * s);
+            ctx.restore();
+        }
     }
 
     // Convert percentage coordinates to canvas pixels
@@ -115,6 +155,18 @@ class GameUI {
         };
     }
 
+    // The board's render context (map-render.js), read off the map once and
+    // cached; its scale is how many canvas pixels one frame unit is.
+    boardContext() {
+        const map = activeMap();
+        if (this._boardMap !== map) {
+            this._boardMap = map;
+            this._boardCtx = MapRender.prepare(map);
+        }
+        this._boardCtx.scale = this.width / this._boardCtx.W;
+        return this._boardCtx;
+    }
+
     // Draw all routes
     drawRoutes() {
         for (const route of activeMap().routes) {
@@ -122,112 +174,132 @@ class GameUI {
         }
     }
 
-    // Draw a single route
+    // Draw a single route the way the editor's board draws it: its guide line,
+    // and on it the wagon slots in the shape and color its style asks for.
     drawRoute(route) {
-        const city1 = activeMap().cities[route.cities[0]];
-        const city2 = activeMap().cities[route.cities[1]];
+        const ctx = this.ctx;
+        const board = this.boardContext();
+        const scale = board.scale;
+        const layout = MapRender.layoutIn(board, activeMap(), route);
+        if (layout.points.length < 2) return;
 
-        const start = this.toCanvasCoords(city1.x, city1.y);
-        const end = this.toCanvasCoords(city2.x, city2.y);
+        const claimed = game?.claimedRoutes ? game.claimedRoutes.find(cr => cr.routeId === route.id) : null;
 
-        // Check if route is claimed
-        const claimed = game?.claimedRoutes.find(cr => cr.routeId === route.id);
-
-        // Offset for parallel routes
-        let offset = { x: 0, y: 0 };
-        if (route.parallel) {
-            const dx = end.x - start.x;
-            const dy = end.y - start.y;
-            const len = Math.sqrt(dx * dx + dy * dy);
-            const nx = -dy / len * 6;
-            const ny = dx / len * 6;
-            offset = { x: nx, y: ny };
+        // The guide line under the slots, at the editor's own opacity.
+        ctx.save();
+        ctx.globalAlpha = layout.style.infrastructure ? 0.9 : 0.58;
+        ctx.strokeStyle = layout.style.routeColor;
+        ctx.lineWidth = 3;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        if (layout.style.dash) {
+            const dashes = layout.style.dash.split(/\s+/).map(Number);
+            if (dashes.length && dashes.every(n => !isNaN(n))) ctx.setLineDash(dashes);
         }
+        this.tracePolyline(layout.points, scale);
+        ctx.stroke();
+        ctx.restore();
 
-        // Draw route line
-        this.ctx.beginPath();
-        this.ctx.moveTo(start.x + offset.x, start.y + offset.y);
-        this.ctx.lineTo(end.x + offset.x, end.y + offset.y);
-
+        // A claimed route runs in its owner's color, under its slots.
         if (claimed) {
-            // Claimed route - use player color
             const player = game.playerManager.getPlayer(claimed.playerId);
-            this.ctx.strokeStyle = this.getPlayerColor(player.color);
-            this.ctx.lineWidth = 8;
-        } else {
-            // Unclaimed route - use route color
-            this.ctx.strokeStyle = activeMap().colors[route.color] || '#666';
-            this.ctx.lineWidth = 4;
-
-            // Highlight if hovered
-            if (this.hoveredRoute && this.hoveredRoute.id === route.id) {
-                this.ctx.lineWidth = 6;
-                this.ctx.shadowColor = '#fff';
-                this.ctx.shadowBlur = 10;
-            }
-
-            // Highlight if selected
-            if (this.selectedRoute && this.selectedRoute.id === route.id) {
-                this.ctx.strokeStyle = '#e94560';
-                this.ctx.lineWidth = 8;
-            }
+            ctx.save();
+            ctx.globalAlpha = 0.9;
+            ctx.strokeStyle = this.getPlayerColor(player.color);
+            ctx.lineWidth = 10;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            this.tracePolyline(layout.points, scale);
+            ctx.stroke();
+            ctx.restore();
         }
 
-        this.ctx.stroke();
-        this.ctx.shadowBlur = 0;
-
-        // Draw route segments (train cars)
-        this.drawRouteSegments(route, start, end, offset, claimed);
+        // The wagon slots, outlined the way the editor's board is.
+        let emphasis = 0;
+        if (this.hoveredRoute === route) emphasis = 1;
+        if (this.selectedRoute === route) emphasis = 2;
+        for (const slot of layout.slots) {
+            this.drawWagonSlot(slot, layout, scale, emphasis);
+        }
     }
 
-    // Draw the train car segments on a route
-    drawRouteSegments(route, start, end, offset, claimed) {
-        const dx = end.x - start.x;
-        const dy = end.y - start.y;
-        const len = Math.sqrt(dx * dx + dy * dy);
-        const segmentLen = len / route.length;
+    // Walk a frame-unit polyline out in canvas pixels.
+    tracePolyline(points, scale) {
+        this.ctx.beginPath();
+        this.ctx.moveTo(points[0].x * scale, points[0].y * scale);
+        for (let i = 1; i < points.length; i++) {
+            this.ctx.lineTo(points[i].x * scale, points[i].y * scale);
+        }
+    }
 
-        for (let i = 0; i < route.length; i++) {
-            const t1 = (i + 0.1) / route.length;
-            const t2 = (i + 0.9) / route.length;
+    // One wagon slot: the editor's outlined space, with its glyph or the
+    // locomotive its route marks for the slot. emphasis is 0, hover or select.
+    drawWagonSlot(slot, layout, scale, emphasis) {
+        const ctx = this.ctx;
+        const board = this.boardContext();
+        const shape = layout.style.wagonShape;
+        const px = (value) => value / scale;   // css pixels into frame units
 
-            const x1 = start.x + dx * t1 + offset.x;
-            const y1 = start.y + dy * t1 + offset.y;
-            const x2 = start.x + dx * t2 + offset.x;
-            const y2 = start.y + dy * t2 + offset.y;
+        // The editor's plain space is a 1-unit-larger rounded outline behind the
+        // slot (its offset and corner radii are board units, like the slot itself);
+        // every other shape is the same path, outlined and then filled.
+        let outline, inner;
+        if (shape !== 'oval' && shape !== 'serrated' && shape !== 'notched' && shape !== 'heavy') {
+            outline = new Path2D(MapRender.roundedRectPath(layout.slotW + 2, layout.slotH + 2, 4));
+            inner = new Path2D(MapRender.roundedRectPath(layout.slotW, layout.slotH, 3));
+        } else {
+            outline = new Path2D(MapRender.wagonSlotPath(shape, layout.slotW, layout.slotH, board.unitMm));
+            inner = outline;
+        }
 
-            this.ctx.beginPath();
-            this.ctx.moveTo(x1, y1);
-            this.ctx.lineTo(x2, y2);
+        ctx.save();
+        ctx.translate(slot.x * scale, slot.y * scale);
+        ctx.scale(scale, scale);
+        // The slot's long axis follows the line it sits on (the editor rotates
+        // each slot by the path's bearing at its place).
+        ctx.rotate((slot.angle || 0) * Math.PI / 180);
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = emphasis ? '#721c24' : '#4d4942';
+        ctx.lineWidth = (emphasis === 2 ? 8 : emphasis === 1 ? 6 : 5) * px(1);
+        ctx.stroke(outline);
+        ctx.fillStyle = '#fffaf0';
+        ctx.fill(outline);
+        ctx.strokeStyle = layout.style.routeColor;
+        ctx.lineWidth = (shape === 'heavy' ? 5 : 3) * px(1);
+        ctx.stroke(inner);
 
-            if (claimed) {
-                const player = game.playerManager.getPlayer(claimed.playerId);
-                this.ctx.strokeStyle = this.getPlayerColor(player.color);
-                this.ctx.lineWidth = 10;
-            } else {
-                this.ctx.strokeStyle = 'rgba(255,255,255,0.3)';
-                this.ctx.lineWidth = 3;
+        // A wagon style of its own carries a glyph; a marked slot a locomotive.
+        if (layout.style.glyph && !slot.locomotive) {
+            ctx.fillStyle = '#292622';
+            ctx.font = `800 ${layout.slotH * 0.62}px "Avenir Next","Segoe UI",Arial,sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(layout.style.glyph, 0, 0);
+        }
+        if (slot.locomotive) {
+            const icon = MapRender.locomotiveIcon();
+            ctx.save();
+            ctx.scale(layout.slotW / 24, layout.slotW / 24);
+            for (const box of icon.rects) {
+                if (box.window) continue;
+                ctx.fillStyle = '#292622';
+                ctx.fill(new Path2D(MapRender.rectPath(box.x, box.y, box.w, box.h, box.r)));
             }
-            this.ctx.lineCap = 'round';
-            this.ctx.stroke();
+            for (const box of icon.rects) {
+                if (!box.window) continue;
+                ctx.fillStyle = '#fffaf0';
+                ctx.fill(new Path2D(MapRender.rectPath(box.x, box.y, box.w, box.h, box.r)));
+            }
+            ctx.fillStyle = '#292622';
+            for (const wheel of icon.circles) {
+                ctx.beginPath();
+                ctx.arc(wheel.x, wheel.y, wheel.r, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            ctx.restore();
         }
-
-        // Draw route length indicator
-        if (!claimed) {
-            const midX = (start.x + end.x) / 2 + offset.x;
-            const midY = (start.y + end.y) / 2 + offset.y;
-
-            this.ctx.fillStyle = 'rgba(0,0,0,0.7)';
-            this.ctx.beginPath();
-            this.ctx.arc(midX, midY, 10, 0, Math.PI * 2);
-            this.ctx.fill();
-
-            this.ctx.fillStyle = '#fff';
-            this.ctx.font = 'bold 10px Arial';
-            this.ctx.textAlign = 'center';
-            this.ctx.textBaseline = 'middle';
-            this.ctx.fillText(route.length, midX, midY);
-        }
+        ctx.restore();
     }
 
     // Draw highlighted destination (cities and connecting line)
@@ -303,34 +375,96 @@ class GameUI {
         }
     }
 
-    // Draw a single city
+    // Draw a single city the way the editor draws a stop: its fill and ring in
+    // its type style's colors, its symbol, and its name on the parchment halo.
     drawCity(name, city) {
+        const map = activeMap();
+        const ctx = this.ctx;
+        const scale = this.boardContext().scale;
+        const meta = MapRender.stopMeta(map, name);
+        const style = MapRender.stopStyle(map, name);
         const pos = this.toCanvasCoords(city.x, city.y);
+        const r = meta.radius * scale;
 
-        // City dot
-        this.ctx.beginPath();
-        this.ctx.arc(pos.x, pos.y, 8, 0, Math.PI * 2);
-        this.ctx.fillStyle = '#1a1a2e';
-        this.ctx.fill();
-        this.ctx.strokeStyle = '#fff';
-        this.ctx.lineWidth = 2;
-        this.ctx.stroke();
+        ctx.save();
+        if (style.square) {
+            // A square stop stands in its ring color (the editor's meta.square).
+            const side = meta.radius * 0.45 * scale;
+            ctx.fillStyle = style.stroke;
+            ctx.fillRect(pos.x - side, pos.y - side, side * 2, side * 2);
+        } else {
+            ctx.beginPath();
+            ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
+            ctx.fillStyle = style.fill;
+            ctx.fill();
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = style.stroke;
+            ctx.stroke();
+        }
+        ctx.restore();
 
-        // City name
-        this.ctx.fillStyle = '#fff';
-        this.ctx.font = 'bold 10px Arial';
-        this.ctx.textAlign = 'center';
-        this.ctx.textBaseline = 'bottom';
-        this.ctx.fillText(name, pos.x, pos.y - 10);
+        // Its symbol, when the map asks for one; "none" (and no entry) draws no
+        // glyph, as the Europe board sets it on every one of its cities.
+        if (meta.symbol && meta.symbol !== 'none') {
+            ctx.save();
+            ctx.translate(pos.x, pos.y);
+            ctx.scale(scale, scale);
+            ctx.strokeStyle = style.stroke;
+            ctx.fillStyle = style.stroke;
+            if (meta.symbol === 'dot') {
+                ctx.beginPath();
+                ctx.arc(0, 0, meta.radius * 0.38, 0, Math.PI * 2);
+                ctx.fill();
+            } else if (meta.symbol === 'dash') {
+                ctx.fill(new Path2D(MapRender.rectPath(-meta.radius * 0.62, -1.4, meta.radius * 1.24, 2.8, 1.4)));
+            } else if (meta.symbol === 'cross') {
+                ctx.lineWidth = 2.2 / scale;
+                ctx.lineCap = 'round';
+                ctx.beginPath();
+                ctx.moveTo(-meta.radius * 0.55, 0);
+                ctx.lineTo(meta.radius * 0.55, 0);
+                ctx.moveTo(0, -meta.radius * 0.55);
+                ctx.lineTo(0, meta.radius * 0.55);
+                ctx.stroke();
+            } else if (meta.symbol === 'letter') {
+                ctx.font = `700 ${meta.radius * 1.15}px "Avenir Next","Segoe UI",Arial,sans-serif`;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText((meta.letter || 'A').slice(0, 2).toUpperCase(), 0, 0);
+            }
+            ctx.restore();
+        }
 
         // A station stands on this city: a ring in its owner's color
         const stationOwner = this.stationOwnerOf(name);
         if (stationOwner) {
-            this.ctx.beginPath();
-            this.ctx.arc(pos.x, pos.y, 13, 0, Math.PI * 2);
-            this.ctx.strokeStyle = this.getPlayerColor(stationOwner);
-            this.ctx.lineWidth = 3;
-            this.ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(pos.x, pos.y, r + 4, 0, Math.PI * 2);
+            ctx.strokeStyle = this.getPlayerColor(stationOwner);
+            ctx.lineWidth = 3;
+            ctx.stroke();
+        }
+
+        // Its name, where the editor puts it; a junction keeps its name for the
+        // tooltip alone, so the board leaves it off.
+        if (style.id !== 'junction') {
+            const nameScale = MapRender.nameScale(map);
+            const fontSize = (nameScale === 1 ? 11 : 12 * nameScale) * scale;
+            ctx.font = `700 ${fontSize}px "Avenir Next","Segoe UI",Arial,sans-serif`;
+            const textWidth = ctx.measureText(name).width / scale;   // frame units
+            const label = MapRender.labelLayout(map, name, textWidth);
+            const tx = label.x * scale;
+            const ty = label.y * scale;
+            ctx.save();
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.lineJoin = 'round';
+            ctx.strokeStyle = '#f7f1e5';
+            ctx.lineWidth = 4 * scale;
+            ctx.strokeText(name, tx, ty);
+            ctx.fillStyle = '#302d29';
+            ctx.fillText(name, tx, ty);
+            ctx.restore();
         }
     }
 
@@ -384,42 +518,27 @@ class GameUI {
         this.canvas.style.cursor = route ? 'pointer' : 'default';
     }
 
-    // Find route at mouse position
+    // Find the unclaimed route nearest a point, on the line it actually runs —
+    // its bends, its lane offset, its curve — as the editor's hit band does.
     findRouteAtPosition(x, y) {
-        let closestRoute = null;
-        let closestDist = Infinity;
+        const map = activeMap();
+        const board = this.boardContext();
+        const scale = board.scale;
+        const boardX = x / scale;
+        const boardY = y / scale;
+        const threshold = 11 / scale;   // the editor's 22px hit band, half of it
 
-        for (const route of activeMap().routes) {
+        let closestRoute = null;
+        let closestDist = threshold;
+        for (const route of map.routes) {
             // Skip claimed routes
-            if (game?.claimedRoutes.some(cr => cr.routeId === route.id)) {
+            if (game?.claimedRoutes && game.claimedRoutes.some(cr => cr.routeId === route.id)) {
                 continue;
             }
-
-            const city1 = activeMap().cities[route.cities[0]];
-            const city2 = activeMap().cities[route.cities[1]];
-
-            const start = this.toCanvasCoords(city1.x, city1.y);
-            const end = this.toCanvasCoords(city2.x, city2.y);
-
-            // Calculate offset for parallel routes (same as in drawRoute)
-            let offsetX = 0, offsetY = 0;
-            if (route.parallel) {
-                const dx = end.x - start.x;
-                const dy = end.y - start.y;
-                const len = Math.sqrt(dx * dx + dy * dy);
-                offsetX = -dy / len * 6;
-                offsetY = dx / len * 6;
-            }
-
-            // Calculate distance from point to the offset line
-            const dist = this.pointToLineDistance(
-                x, y,
-                start.x + offsetX, start.y + offsetY,
-                end.x + offsetX, end.y + offsetY
-            );
-
-            // Track closest route within threshold
-            if (dist < 12 && dist < closestDist) {
+            const layout = MapRender.layoutIn(board, map, route);
+            if (layout.points.length < 2) continue;
+            const dist = MapRender.distanceToPolyline(layout.points, boardX, boardY);
+            if (dist < closestDist) {
                 closestDist = dist;
                 closestRoute = route;
             }
@@ -427,15 +546,22 @@ class GameUI {
         return closestRoute;
     }
 
-    // Find the city under (or near) a point; returns the city name or null.
+    // Find the city under (or near) a point, in the editor's hit circle:
+    // the stop's ring plus 6px, at least 12px, as the editor measures it.
     findCityAtPosition(x, y) {
-        let closest = null;
-        let closestDist = 24; // generous hit radius, in pixels
+        const map = activeMap();
+        const board = this.boardContext();
+        const scale = board.scale;
 
-        for (const [name, city] of Object.entries(activeMap().cities)) {
+        let closest = null;
+        let closestDist = Infinity;
+        for (const [name, city] of Object.entries(map.cities)) {
+            const stop = board.stops[name] || {};
+            const radius = MapRender.stopRadiusUnits(map, stop.size);
+            const threshold = Math.max(radius + 6, 12) / scale;
             const pos = this.toCanvasCoords(city.x, city.y);
-            const dist = Math.sqrt((pos.x - x) ** 2 + (pos.y - y) ** 2);
-            if (dist < closestDist) {
+            const dist = Math.hypot(pos.x - x, pos.y - y);
+            if (dist <= threshold && dist < closestDist) {
                 closestDist = dist;
                 closest = name;
             }
@@ -452,23 +578,6 @@ class GameUI {
             }
         }
         return null;
-    }
-
-    // Calculate distance from point to line segment
-    pointToLineDistance(px, py, x1, y1, x2, y2) {
-        const dx = x2 - x1;
-        const dy = y2 - y1;
-        const len2 = dx * dx + dy * dy;
-
-        if (len2 === 0) return Math.sqrt((px - x1) ** 2 + (py - y1) ** 2);
-
-        let t = ((px - x1) * dx + (py - y1) * dy) / len2;
-        t = Math.max(0, Math.min(1, t));
-
-        const nearestX = x1 + t * dx;
-        const nearestY = y1 + t * dy;
-
-        return Math.sqrt((px - nearestX) ** 2 + (py - nearestY) ** 2);
     }
 
     // Select a route for claiming
@@ -663,18 +772,29 @@ class GameUI {
         const modal = document.getElementById('destination-modal');
         const choices = document.getElementById('destination-choices');
         const confirmBtn = document.getElementById('confirm-destinations');
-        document.getElementById('min-keep').textContent = minKeep;
+        const minKeepEl = document.getElementById('min-keep');
+        if (!modal || !choices || !confirmBtn) {
+            console.error('Destination modal is missing required elements');
+            return;
+        }
+        if (minKeepEl) minKeepEl.textContent = minKeep;
 
         choices.innerHTML = '';
         const selected = new Set();
 
-        tickets.forEach((ticket, index) => {
+        const safeTickets = Array.isArray(tickets) ? tickets : [];
+        if (safeTickets.length === 0) {
+            choices.innerHTML = '<div class="helper">No destination tickets available for this map.</div>';
+            modal.classList.remove('hidden');
+            return;
+        }
+        safeTickets.forEach((ticket, index) => {
             const choice = document.createElement('div');
             choice.className = 'destination-choice';
             choice.innerHTML = `
                 <input type="checkbox" id="dest-${index}" value="${index}">
                 <div class="destination-choice-info">
-                    <div class="destination-choice-cities">${ticket.city1} → ${ticket.city2}</div>
+                    <div class="destination-choice-cities">${ticket.city1 || '?'} → ${ticket.city2 || '?'}</div>
                     <div class="destination-choice-points">${ticket.points} points</div>
                 </div>
             `;
@@ -791,6 +911,27 @@ class GameUI {
 
         const subtitle = document.getElementById('setup-subtitle');
         if (subtitle) subtitle.textContent = config.name || 'Custom Map';
+        if (typeof document !== 'undefined') document.title = `${config.name || 'Ticket to Ride'} - Ticket to Ride`;
+
+        // Show how many tickets the loaded map carries, and keep the list reachable.
+        let ticketInfo = document.getElementById('setup-tickets');
+        if (!ticketInfo) {
+            ticketInfo = document.createElement('div');
+            ticketInfo.id = 'setup-tickets';
+            ticketInfo.className = 'helper';
+            const mapLoad = document.querySelector('.map-load');
+            if (mapLoad && mapLoad.parentNode) {
+                mapLoad.parentNode.insertBefore(ticketInfo, mapLoad.nextSibling);
+            } else {
+                const container = document.querySelector('.setup-container');
+                if (container) container.appendChild(ticketInfo);
+            }
+        }
+        const ticketCount = (typeof DESTINATION_TICKETS !== 'undefined' && Array.isArray(DESTINATION_TICKETS))
+            ? DESTINATION_TICKETS.length
+            : 0;
+        ticketInfo.textContent = `${ticketCount} destination tickets`
+            + (ticketCount ? ` (deal ${config.startingTickets || 3}, keep ${config.keptTickets || 2})` : '');
 
         const select = document.getElementById('num-players');
         if (select && config.players) {

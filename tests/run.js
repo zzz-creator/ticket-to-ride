@@ -18,7 +18,7 @@ const ROOT = path.join(__dirname, '..');
 // The load order from index.html.
 const SCRIPTS = [
     'map-data.js', 'map-loader.js', 'cards.js', 'player.js',
-    'scoring.js', 'ai.js', 'ui.js', 'game.js'
+    'scoring.js', 'ai.js', 'map-render.js', 'ui.js', 'game.js'
 ];
 
 // A fake DOM element: just enough surface for the scripts to load and the game

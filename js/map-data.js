@@ -204,7 +204,13 @@ let MAP_DATA = {
 
     // The canvas aspect this map's coordinates were drawn for. A loaded map
     // carries its own, taken from its board frame (map-loader.js).
-    aspect: 1.6
+    aspect: 1.6,
+
+    // What the board draws with (map-render.js): the standard board's format,
+    // which sets the millimetre scale the wagons and stops are measured in.
+    // Everything else is the editor's own default — plain 20 x 9 mm wagon
+    // spaces, cream stops — which is how this map was always meant to look.
+    render: { format: 'board-2x3' }
 };
 
 // The map in play. A loaded map reassigns the MAP_DATA binding in a browser

@@ -62,6 +62,16 @@ function normalizeRouteColor(color) {
     return 'gray';
 }
 
+// The render block carries only what the file holds; a field the map never set
+// stays absent and map-render takes its own default.
+function copyString(target, source, key) {
+    if (typeof source[key] === 'string' && source[key] !== '') target[key] = source[key];
+}
+function copyNumber(target, source, key) {
+    const n = toNumber(source[key]);
+    if (n !== undefined) target[key] = n;
+}
+
 // Parses a raw file value into { kind, version, payload, board }.
 // Mirrors the editor's readMapFile: an enveloped file (version 2 and up) or one of
 // the flat version 1 files. Throws the contract's messages when the file is not
@@ -171,6 +181,7 @@ function convertMap(parsed) {
     const stops = Array.isArray(payload.stops) ? payload.stops : [];
     const idToName = {};
     const cities = {};
+    const renderStops = {};
     for (const stop of stops) {
         if (!stop || typeof stop !== 'object') continue;
         const name = typeof stop.name === 'string' ? stop.name.trim() : '';
@@ -183,6 +194,18 @@ function convertMap(parsed) {
             if (x === undefined || y === undefined) continue; // unusable; routes naming it fail below
             cities[name] = { x: 100 * x / width, y: 100 * y / height, name: name };
         }
+        // How the board draws this stop: its type, size, symbol and label. A
+        // stop the file gives no draw details to is left to the defaults and
+        // not listed at all, as a route without render fields is not.
+        const rs = renderStops[name] || (renderStops[name] = {});
+        copyString(rs, stop, 'type');
+        copyString(rs, stop, 'size');
+        copyString(rs, stop, 'symbol');
+        copyString(rs, stop, 'letter');
+        copyNumber(rs, stop, 'labelAngle');
+        copyNumber(rs, stop, 'labelDistance');
+        copyNumber(rs, stop, 'endGapMm');
+        if (!Object.keys(rs).length) delete renderStops[name];
     }
 
     const nameOf = (id) => {
@@ -192,6 +215,7 @@ function convertMap(parsed) {
 
     const rawRoutes = Array.isArray(payload.routes) ? payload.routes : [];
     const routes = [];
+    const renderRoutes = {};
     for (let i = 0; i < rawRoutes.length; i++) {
         const r = rawRoutes[i];
         if (!r || typeof r !== 'object') {
@@ -233,6 +257,25 @@ function convertMap(parsed) {
         const points = toNumber(r.points);
         if (points !== undefined && points > 0) route.points = Math.round(points);
 
+        // The line it runs and the style ids the board's tables resolve it with.
+        // `r.points` is the editor's bend array; the game's `route.points` above
+        // is its numeric score, and the two never meet.
+        const rr = {};
+        if (Array.isArray(r.points)) {
+            const bends = [];
+            for (const point of r.points) {
+                const bx = toNumber(point && point.x);
+                const by = toNumber(point && point.y);
+                if (bx !== undefined && by !== undefined) bends.push({ x: 100 * bx / width, y: 100 * by / height });
+            }
+            if (bends.length) rr.bends = bends;
+        }
+        if (typeof r.curved === 'boolean') rr.curved = r.curved;
+        copyString(rr, r, 'type');
+        copyString(rr, r, 'wagonStyle');
+        copyString(rr, r, 'lineStyle');
+        if (Object.keys(rr).length) renderRoutes[route.id] = rr;
+
         routes.push(route);
     }
 
@@ -271,6 +314,26 @@ function convertMap(parsed) {
         throw new Error('This map holds no cities and routes to play.');
     }
 
+    // What the board draws with (map-render.js reads it). Only the fields the
+    // file holds; everything the map never set stays at the editor's defaults.
+    const render = {};
+    copyString(render, payload, 'format');
+    if (payload.panelMm && typeof payload.panelMm === 'object' && !Array.isArray(payload.panelMm)) render.panelMm = payload.panelMm;
+    if (payload.wagonMm && typeof payload.wagonMm === 'object' && !Array.isArray(payload.wagonMm)) render.wagonMm = payload.wagonMm;
+    copyNumber(render, payload, 'stopMm');
+    copyNumber(render, payload, 'nameMm');
+    copyNumber(render, payload, 'laneGapMm');
+    copyNumber(render, payload, 'endGapMm');
+    if (Array.isArray(payload.routeTypeStyles) && payload.routeTypeStyles.length) render.routeTypeStyles = payload.routeTypeStyles;
+    if (Array.isArray(payload.wagonStyles) && payload.wagonStyles.length) render.wagonStyles = payload.wagonStyles;
+    if (Array.isArray(payload.stopTypeStyles) && payload.stopTypeStyles.length) render.stopTypeStyles = payload.stopTypeStyles;
+    if (Array.isArray(payload.lineStyles) && payload.lineStyles.length) render.lineStyles = payload.lineStyles;
+    if (payload.backgroundImage && typeof payload.backgroundImage === 'object' && !Array.isArray(payload.backgroundImage)) {
+        render.backgroundImage = payload.backgroundImage;
+    }
+    if (Object.keys(renderStops).length) render.stops = renderStops;
+    if (Object.keys(renderRoutes).length) render.routes = renderRoutes;
+
     const map = {
         cities: cities,
         routes: routes,
@@ -280,6 +343,7 @@ function convertMap(parsed) {
         aspect: width / height,
         config: buildConfig(payload)
     };
+    if (Object.keys(render).length) map.render = render;
     return { map: map, tickets: tickets };
 }
 
@@ -328,6 +392,9 @@ if (typeof window !== 'undefined' && typeof window.document !== 'undefined') {
             })
             .then(function (text) {
                 loadMap(text);
+                if (typeof ui !== 'undefined' && ui && ui.canvas) {
+                    if (typeof ui.resizeCanvas === 'function') ui.resizeCanvas();
+                }
                 if (typeof ui !== 'undefined' && ui && typeof ui.refreshSetupScreen === 'function') {
                     ui.refreshSetupScreen();
                 }

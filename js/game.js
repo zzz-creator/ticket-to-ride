@@ -47,6 +47,7 @@ class Game {
         reader.onload = () => {
             try {
                 const { map, tickets } = loadMap(String(reader.result));
+                if (ui && typeof ui.resizeCanvas === 'function') ui.resizeCanvas();
                 ui.refreshSetupScreen();
                 ui.showToast(`Loaded ${map.config.name} (${tickets.length} tickets)`, 'success', 4000);
             } catch (err) {
